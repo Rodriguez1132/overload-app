@@ -68,11 +68,15 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
 
 ## Weight cascade (ExerciseCard)
 - Fresh week: `build()` seeds only **row 0** with `sug.weight`; rows 1+ start as `""`.
-- `cascadeWeight(i)`: reads `prev[i].weight`; if non-empty, fills downstream `""` rows and
-  stops at the first non-empty row. Wired to `onBlur` on the weight input so it fires once on
-  the committed value, not mid-keystroke.
-- New sets added via "Add set" also start as `""` and inherit the weight above on blur.
-- Never overwrites a weight already typed.
+- `cascadeAll(arr)`: single top-to-bottom carry-forward pass — each empty row inherits the
+  last-seen filled weight, each filled row becomes the new carry value. Pure function, so
+  it can be applied anywhere rows are (re)built, not just on blur.
+- `cascadeWeight()`: `setRows(prev => cascadeAll(prev))`, wired to `onBlur` on the weight
+  input so it fires once on the committed value, not mid-keystroke.
+- Also applied at every other row-creation site so nothing needs a manual blur to propagate:
+  the `useState`/`useEffect` that build fresh rows on mount and on week/exercise change,
+  `addSet` right after appending the new `""` row, and `logInstead`.
+- Never overwrites a weight already typed (only `""` rows are touched).
 
 ## Bodyweight exercises
 - `LIB` exercises include `equipment: "Bodyweight"` where appropriate.
@@ -96,13 +100,6 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   inside `Modal`. RoutineView also supports day reorder (`moveDay`) and weekday assignment.
 
 ## Known issues
-- **Cascade doesn't auto-flow on initial page load.** Row 0 is seeded by `build()` at init but no
-  blur fires, so rows 2+ stay empty until the user clicks into and out of row 0. `ExerciseCard.build`
-  / `cascadeWeight`.
-- **`logInstead` pre-fills all rows directly**, bypassing the blur-cascade model. Inconsistent but
-  harmless — all rows end up filled. `ExerciseCard.logInstead`.
-- **Adding a set mid-session doesn't auto-inherit weight.** The new `""` row only fills when the
-  user re-blurs a row above it. `ExerciseCard.addSet` / `cascadeWeight`.
 - **Fatigue drop can mislead with drop sets.** `fatigueDropPerSet` uses `cleanOf` across all of
   last week's sets in order; if sets were at different weights the drop figure is skewed.
   `ExerciseCard.fatigueDropPerSet`.
@@ -135,8 +132,6 @@ muscle in `suggest()` before the week's sessions begin.
 - Per-set RIR (currently one RIR per exercise per session).
 - Rest timer; 1RM test mode.
 - Import the JSON produced by the in-app Export button.
-- Auto-cascade on mount: call `cascadeWeight(0)` inside `useEffect([week, exercise.id])` after
-  `setRows(build())` so rows 1+ fill immediately on page load without requiring a blur.
 
 ## iOS / App Store
 - This is a PWA (manifest + `public/sw.js` + apple-touch-icon/meta in index.html). Add to Home Screen on iOS gives a full-screen app, free.
