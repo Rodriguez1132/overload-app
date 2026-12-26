@@ -21,7 +21,9 @@ All UI and logic live in `src/App.jsx` (default export `App`).
     Spread-first pattern: `{ ...e, style, equipment }` — never let undefined in existing data win.
 - **meso**: `{ length, deload, startRIR, addSet, maxSets }`
 - **logs**: `{ [exerciseId]: { [weekNumber]: { sets:[{weight,reps,assist}], rir, deload, ts }
-  | { skipped:true, ts } } }`
+  | { skipped:true, viaDay?, ts } } }`
+  - `viaDay: true` marks a skip made by "Skip day". Skip day only marks exercises with no entry
+    that week (never overwrites logged sets); "Resume day" removes only `viaDay` skips.
   - For bodyweight exercises `weight` stores the *added* weight (0 = BW only, negative = assisted).
     Total load is computed on-the-fly as `bodyweight + added`.
   - Reps are stored as total `reps` plus `assist` (assisted/forced reps). Clean reps = reps - assist.

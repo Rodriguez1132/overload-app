@@ -440,14 +440,27 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
   const saveFinishField = (muscle, field, value) =>
     persistFeedback({ ...feedback, [week]: { ...weekFb, [muscle]: { ...(weekFb[muscle] || {}), [field]: value } } });
 
-  const allSkipped = day.exercises.length > 0 && day.exercises.every((ex) => logs[ex.id]?.[week]?.skipped);
-  const skipDay = (skip) => {
+  // Skip day only marks exercises with no entry this week, tagged viaDay so that Resume day
+  // undoes exactly those: logged sets and individually skipped exercises are never touched.
+  const entryOf = (ex) => logs[ex.id]?.[week];
+  const skippedViaDay = day.exercises.filter((ex) => entryOf(ex)?.skipped && entryOf(ex).viaDay);
+  const allSkipped = day.exercises.length > 0 && day.exercises.every((ex) => entryOf(ex)?.skipped);
+  const canResume = skippedViaDay.length > 0 || allSkipped;
+  const toSkip = day.exercises.filter((ex) => !entryOf(ex));
+  const skipDay = () => {
+    const kept = day.exercises.filter((ex) => entryOf(ex)?.sets?.length);
+    if (kept.length && !window.confirm(`This day already has logged data (${kept.map((ex) => ex.name).join(", ")}). It will be kept. Skip only the exercises you haven't logged?`)) return;
     const next = { ...logs };
-    day.exercises.forEach((ex) => {
-      const ex_logs = { ...(next[ex.id] || {}) };
-      if (skip) ex_logs[week] = { skipped: true, ts: Date.now() };
-      else if (ex_logs[week]?.skipped) delete ex_logs[week];
-      next[ex.id] = ex_logs;
+    toSkip.forEach((ex) => { next[ex.id] = { ...(next[ex.id] || {}), [week]: { skipped: true, viaDay: true, ts: Date.now() } }; });
+    persistLogs(next);
+  };
+  const resumeDay = () => {
+    const next = { ...logs };
+    // No viaDay tags: skipped before the tag existed, or one by one. Clear them all.
+    (skippedViaDay.length ? skippedViaDay : day.exercises).forEach((ex) => {
+      const exLogs = { ...next[ex.id] };
+      delete exLogs[week];
+      next[ex.id] = exLogs;
     });
     persistLogs(next);
   };
@@ -480,9 +493,9 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
         <h2 className="font-semibold" style={{ fontSize: 18 }}>{day.weekday ? day.weekday + " · " : ""}{day.name}</h2>
         <div className="flex items-center gap-3">
           <span className="font-mono text-zinc-500" style={tiny}>Target {meso.targetRIR} RIR{meso.isDeload ? " · deload" : ""}</span>
-          {day.exercises.length > 0 && (
-            <button onClick={() => skipDay(!allSkipped)} className={"rounded-md border px-2 py-1 " + (allSkipped ? "border-zinc-700 text-zinc-300" : "border-zinc-800 text-zinc-500 hover:text-zinc-300")} style={{ fontSize: 11 }}>
-              {allSkipped ? "Resume day" : "Skip day"}
+          {(canResume || toSkip.length > 0) && (
+            <button onClick={canResume ? resumeDay : skipDay} className={"rounded-md border px-2 py-1 " + (canResume ? "border-zinc-700 text-zinc-300" : "border-zinc-800 text-zinc-500 hover:text-zinc-300")} style={{ fontSize: 11 }}>
+              {canResume ? "Resume day" : "Skip day"}
             </button>
           )}
         </div>
