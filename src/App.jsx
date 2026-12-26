@@ -733,7 +733,8 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
         ))}
         <div className="flex items-center justify-between pt-1">
           <button onClick={addSet} className="flex items-center gap-1 text-zinc-500 hover:text-zinc-300" style={{ fontSize: 12 }}><Plus size={13} /> Add set</button>
-          <button onClick={skipExercise} className="flex items-center gap-1 text-zinc-500 hover:text-zinc-300" style={{ fontSize: 12 }}><SkipForward size={12} /> Skip this exercise</button>
+          {/* hidden once sets are logged: skipping replaces the week's entry and would erase them */}
+          {!existing?.sets?.length && <button onClick={skipExercise} className="flex items-center gap-1 text-zinc-500 hover:text-zinc-300" style={{ fontSize: 12 }}><SkipForward size={12} /> Skip this exercise</button>}
         </div>
         <p className="text-zinc-600" style={{ fontSize: 10, lineHeight: 1.5 }}>
           Type clean reps; add <span className="font-mono text-zinc-400">/2</span> if you needed help, e.g. <span className="font-mono text-zinc-400">8/2</span>.

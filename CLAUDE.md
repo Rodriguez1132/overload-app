@@ -24,6 +24,7 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   | { skipped:true, viaDay?, ts } } }`
   - `viaDay: true` marks a skip made by "Skip day". Skip day only marks exercises with no entry
     that week (never overwrites logged sets); "Resume day" removes only `viaDay` skips.
+    "Skip this exercise" is hidden once the exercise has logged sets that week.
   - For bodyweight exercises `weight` stores the *added* weight (0 = BW only, negative = assisted).
     Total load is computed on-the-fly as `bodyweight + added`.
   - Reps are stored as total `reps` plus `assist` (assisted/forced reps). Clean reps = reps - assist.
