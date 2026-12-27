@@ -19,6 +19,11 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   - `equipment`: one of `"Barbell" | "Dumbbell" | "Machine" | "Cable" | "Bodyweight" | "Other"`.
     Backfilled on load by `normalizeProgram` from `LIB_BY_NAME` lookup then "Other" if missing.
     Spread-first pattern: `{ ...e, style, equipment }` — never let undefined in existing data win.
+  - `volumeTargets` (optional): `{ [muscle]: exerciseId }`, set in Routine → Volume targets. **Setting
+    only: nothing reads it for set counts or suggestions yet.** Always read it through
+    `volumeTargetFor(program, muscle)`, which returns an exercise id: the choice if that exercise is
+    still in `days` with that muscle, else the muscle's last exercise of the week (Mon to Sun, then
+    unscheduled days), or `null`. `buildSplit` carries a choice over by id, then name, else drops it.
 - **meso**: `{ length, deload, startRIR, addSet, maxSets }`
 - **logs**: `{ [exerciseId]: { [weekNumber]: { sets:[{weight,reps,assist}], rir, deload, ts }
   | { skipped:true, viaDay?, ts } } }`
@@ -134,9 +139,8 @@ muscle in `suggest()` before the week's sessions begin.
 - `soreness=1` (healed early) + `workload=0`: strong combined signal to add load or sets.
 
 **Open design questions before implementing:**
-1. When a muscle earns an extra set, which exercise gets it? Options: last exercise in
-   the day (isolation/finisher, least systemic fatigue), first (compound, most impact),
-   or a per-exercise override the user can assign in Routine.
+1. ~~When a muscle earns an extra set, which exercise gets it?~~ **Decided:** the one from
+   `volumeTargetFor(program, muscle)` (user's choice in Routine, default last of the week).
 2. All four signals need null-handling: `wt_feedback[w]?.[muscle]?.[field]` may be
    absent for any combination of week, muscle, or field. Must degrade gracefully to the
    static set-count baseline when feedback is missing.

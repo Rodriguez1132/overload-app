@@ -191,6 +191,19 @@ const allExercises = (program) => [
   ...program.days.flatMap((d) => d.exercises.map((e) => ({ ...e, day: d.name }))),
   ...(program.retired || []),
 ];
+/* current exercises from Mon to Sun, whatever order the days are listed in; unscheduled days come last */
+const exercisesInWeekOrder = (program) => {
+  const pos = (d) => (d.weekday ? WEEKDAYS.indexOf(d.weekday) : WEEKDAYS.length);
+  return [...program.days].sort((a, b) => pos(a) - pos(b))
+    .flatMap((d) => d.exercises.map((e) => ({ ...e, day: d.name + (d.weekday ? ` (${d.weekday})` : "") })));
+};
+/* id of the exercise that should take a muscle's volume changes: the user's choice while it is still
+   in the program and trains that muscle, else the muscle's last exercise of the week (null if none) */
+function volumeTargetFor(program, muscle) {
+  const options = exercisesInWeekOrder(program).filter((e) => e.muscle === muscle);
+  const chosen = options.find((e) => e.id === program.volumeTargets?.[muscle]);
+  return (chosen || options[options.length - 1])?.id ?? null;
+}
 
 /* ============================== meso math ============================== */
 function mesoInfo(program, week) {
@@ -1043,6 +1056,7 @@ const exFromLib = (entry) => {
 };
 /* sample-routine names that differ from the library's name for the same lift */
 const LIB_ALIASES = { "Bench Press": "Barbell Bench Press", "Incline DB Press": "Incline Dumbbell Press" };
+const libName = (e) => LIB_ALIASES[e.name] || e.name;
 const lastLoggedWeek = (logsForEx) => Math.max(0, ...Object.keys(logsForEx || {}).map(Number).filter((w) => (logsForEx[w].sets || []).some((s) => s.reps > 0)));
 /* Logs are keyed by exercise id, so a matching lift keeps its old id (each id used once, most
    recently trained first). Logged exercises the new split lacks go to `retired`. */
@@ -1050,14 +1064,25 @@ function buildSplit(split, prev, logs) {
   const pool = allExercises(prev).filter((e) => lastLoggedWeek(logs[e.id]) > 0)
     .sort((a, b) => lastLoggedWeek(logs[b.id]) - lastLoggedWeek(logs[a.id]));
   const withHistory = (ex) => {
-    const i = pool.findIndex((e) => (LIB_ALIASES[e.name] || e.name) === ex.name);
+    const i = pool.findIndex((e) => libName(e) === ex.name);
     return i < 0 ? ex : { ...ex, id: pool.splice(i, 1)[0].id };
   };
+  const days = split.days.map((dd) => ({ id: uid(), name: dd.name, weekday: dd.weekday || null, exercises: dd.ex.map((n) => exFromLib(LIB_BY_NAME[n])).filter(Boolean).map(withHistory) }));
+  // Keep a volume target if its exercise is in the new split. Match by id, then by name: an exercise never logged gets a new id.
+  const volumeTargets = {};
+  Object.entries(prev.volumeTargets || {}).forEach(([muscle, id]) => {
+    const old = prev.days.flatMap((dd) => dd.exercises).find((e) => e.id === id && e.muscle === muscle);
+    if (!old) return;
+    const options = days.flatMap((dd) => dd.exercises).filter((e) => e.muscle === muscle);
+    const match = options.find((e) => e.id === id) || options.find((e) => e.name === libName(old));
+    if (match) volumeTargets[muscle] = match.id;
+  });
   return {
     name: split.name,
     meso: prev.meso || { length: 5, deload: true, startRIR: 3, addSet: false, maxSets: 6 },
-    days: split.days.map((dd) => ({ id: uid(), name: dd.name, weekday: dd.weekday || null, exercises: dd.ex.map((n) => exFromLib(LIB_BY_NAME[n])).filter(Boolean).map(withHistory) })),
+    days,
     retired: pool.map((e) => ({ ...e, past: true })),
+    volumeTargets,
   };
 }
 
@@ -1178,6 +1203,39 @@ function SplitPicker({ onApply, onClose }) {
   );
 }
 
+function VolumeTargets({ program, persistProgram }) {
+  const all = exercisesInWeekOrder(program);
+  const muscles = MUSCLES.filter((m) => all.some((e) => e.muscle === m));
+  if (!muscles.length) return null;
+  const choose = (muscle, id) => {
+    const { [muscle]: _old, ...rest } = program.volumeTargets || {};
+    persistProgram({ ...program, volumeTargets: id ? { ...rest, [muscle]: id } : rest });
+  };
+  return (
+    <div className="rounded-xl border border-zinc-800 p-4" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
+      <Eyebrow>Volume targets</Eyebrow>
+      <p className="text-zinc-500 mt-1" style={{ fontSize: 11 }}>The exercise that will gain or lose sets when a muscle's volume changes. Saved for later: it doesn't change your sets yet.</p>
+      <div className="mt-3 space-y-2">
+        {muscles.map((muscle) => {
+          const options = all.filter((e) => e.muscle === muscle);
+          const last = options[options.length - 1];
+          const saved = program.volumeTargets?.[muscle];
+          return (
+            <label key={muscle} className="flex items-center gap-2">
+              <span className="font-medium shrink-0" style={{ fontSize: 12, width: 84, color: muscleColor(muscle) }}>{muscle}</span>
+              <select value={options.some((e) => e.id === saved) ? saved : ""} onChange={(e) => choose(muscle, e.target.value)}
+                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13, minWidth: 0 }}>
+                <option value="">Default: {last.name} — {last.day}</option>
+                {options.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.day}</option>)}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts }) {
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // dayId for exercise picker
@@ -1261,6 +1319,8 @@ function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs
         </div>
         <button onClick={exportData} className="flex items-center gap-1 text-zinc-400 hover:text-zinc-100" style={{ fontSize: 14 }}><Download size={15} /> Export</button>
       </div>
+
+      <VolumeTargets program={program} persistProgram={persistProgram} />
 
       {program.days.map((day, di) => (
         <div key={day.id} className="rounded-xl border border-zinc-800" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
