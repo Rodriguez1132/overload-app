@@ -191,6 +191,15 @@ const allExercises = (program) => [
   ...program.days.flatMap((d) => d.exercises.map((e) => ({ ...e, day: d.name }))),
   ...(program.retired || []),
 ];
+/* a muscle's rated sessions, newest first: by week, then by when each was first rated. Ratings from
+   before they were saved per day (wt_feedback) have no day; they come before the week's dated ones. */
+function muscleSessions(sessionFeedback, legacyFeedback, muscle) {
+  const legacy = Object.entries(legacyFeedback).map(([w, muscles]) => ({ week: Number(w), dayId: null, day: null, weekday: null, ts: 0, legacy: true, muscles }));
+  return [...Object.values(sessionFeedback), ...legacy]
+    .filter((s) => s.muscles[muscle])
+    .map(({ muscles, ...s }) => ({ ...s, ratings: muscles[muscle] }))
+    .sort((a, b) => b.week - a.week || b.ts - a.ts);
+}
 /* current exercises from Mon to Sun, whatever order the days are listed in; unscheduled days come last */
 const exercisesInWeekOrder = (program) => {
   const pos = (d) => (d.weekday ? WEEKDAYS.indexOf(d.weekday) : WEEKDAYS.length);
@@ -377,7 +386,8 @@ export default function App() {
   const [bodyweight, setBodyweight] = useState(null);
   const [tab, setTab] = useState("train");
   const [dayId, setDayId] = useState(null);
-  const [feedback, setFeedback] = useState({});
+  const [legacyFeedback, setLegacyFeedback] = useState({}); // wt_feedback: read-only, one rating per muscle per week
+  const [sessionFeedback, setSessionFeedback] = useState({});
   const draftsRef = useRef({}); // a ref: cards read drafts only when they load, so typing needn't re-render App
 
   useEffect(() => {
@@ -386,9 +396,10 @@ export default function App() {
       const l = await loadKey("wt_logs", {});
       const s = await loadKey("wt_settings", { week: 1, unit: "lb" });
       const fb = await loadKey("wt_feedback", {});
+      const sf = await loadKey("wt_session_feedback", {});
       draftsRef.current = await loadKey("wt_drafts", {});
       await saveKey("wt_program", p);
-      setProgram(p); setLogs(l); setWeek(s.week || 1); setUnit(s.unit || "lb"); setBodyweight(s.bodyweight ?? null); setFeedback(fb);
+      setProgram(p); setLogs(l); setWeek(s.week || 1); setUnit(s.unit || "lb"); setBodyweight(s.bodyweight ?? null); setLegacyFeedback(fb); setSessionFeedback(sf);
       const today = p.days.find((d) => d.weekday === todayLabel());
       setDayId((today || p.days[0])?.id || null);
       setLoading(false);
@@ -400,7 +411,8 @@ export default function App() {
   const persistSettings = (w, u, bw) => saveKey("wt_settings", { week: w, unit: u, bodyweight: bw ?? null });
   const changeWeek = (d) => { const w = Math.max(1, week + d); setWeek(w); persistSettings(w, unit, bodyweight); };
   const persistBodyweight = (bw) => { setBodyweight(bw); persistSettings(week, unit, bw); };
-  const persistFeedback = (n) => { setFeedback(n); saveKey("wt_feedback", n); };
+  const persistSessionFeedback = (n) => { setSessionFeedback(n); saveKey("wt_session_feedback", n); };
+  const clearFeedback = () => { persistSessionFeedback({}); setLegacyFeedback({}); saveKey("wt_feedback", {}); };
   const persistDrafts = (n) => { draftsRef.current = n; saveKey("wt_drafts", n); };
   const drafts = {
     get: (exId, w) => draftsRef.current[exId]?.[w],
@@ -452,17 +464,17 @@ export default function App() {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-5" style={{ paddingBottom: 96 }}>
-        {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} feedback={feedback} persistFeedback={persistFeedback} drafts={drafts} />}
+        {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} sessionFeedback={sessionFeedback} persistSessionFeedback={persistSessionFeedback} drafts={drafts} />}
         {tab === "progress" && <ProgressView program={program} logs={logs} unit={unit} bodyweight={bodyweight} />}
-        {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} feedback={feedback} />}
-        {tab === "routine" && <RoutineView program={program} logs={logs} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} />}
+        {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} sessionFeedback={sessionFeedback} legacyFeedback={legacyFeedback} />}
+        {tab === "routine" && <RoutineView program={program} logs={logs} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} clearFeedback={clearFeedback} />}
       </main>
     </div>
   );
 }
 
 /* ============================== TRAIN ============================== */
-function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLogs, bodyweight, feedback, persistFeedback, drafts }) {
+function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLogs, bodyweight, sessionFeedback, persistSessionFeedback, drafts }) {
   const today = todayLabel();
   const day = program.days.find((d) => d.id === dayId) || program.days[0];
   if (!day) return <Empty label="No workout days yet. Add one in the Routine tab." />;
@@ -475,17 +487,23 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
     day.exercises.forEach((ex, i) => { lastIdx[ex.muscle] = i; });
     return Object.entries(lastIdx).sort((a, b) => a[1] - b[1]).map(([m]) => m);
   })();
-  const musclesWithHistory = musclesOrdered.filter((muscle) =>
-    day.exercises.filter((ex) => ex.muscle === muscle).some((ex) =>
-      Object.keys(logs[ex.id] || {}).some((w) => Number(w) < week && (logs[ex.id][w]?.sets || []).some((s) => s.reps > 0))
-    )
-  );
+  // Ask about soreness only for muscles trained before this session: in an earlier week, or on another
+  // day this week. Covers every day and past routine. This session starts at its first logged exercise.
+  const hasReps = (entry) => (entry?.sets || []).some((s) => s.reps > 0);
+  const loggedAt = (ex) => { const e = logs[ex.id]?.[week]; return hasReps(e) ? e.ts || 0 : Infinity; };
+  const sessionStart = Math.min(Infinity, ...day.exercises.map(loggedAt));
+  const trainedBefore = (ex) =>
+    Object.keys(logs[ex.id] || {}).some((w) => Number(w) < week && hasReps(logs[ex.id][w])) ||
+    (!day.exercises.some((e) => e.id === ex.id) && loggedAt(ex) < sessionStart);
+  const musclesWithHistory = musclesOrdered.filter((muscle) => allExercises(program).some((ex) => ex.muscle === muscle && trainedBefore(ex)));
   const anyLogged = day.exercises.some((ex) => (logs[ex.id]?.[week]?.sets || []).some((s) => s.reps > 0));
-  const weekFb = feedback[week] || {};
-  const saveSoreness = (muscle, value) =>
-    persistFeedback({ ...feedback, [week]: { ...weekFb, [muscle]: { ...(weekFb[muscle] || {}), soreness: value } } });
-  const saveFinishField = (muscle, field, value) =>
-    persistFeedback({ ...feedback, [week]: { ...weekFb, [muscle]: { ...(weekFb[muscle] || {}), [field]: value } } });
+  // One record per week + training day. Day name and weekday are copied in when first rated, because
+  // day ids change with the split.
+  const sessionKey = `${week}:${day.id}`;
+  const session = sessionFeedback[sessionKey] || { week, dayId: day.id, day: day.name, weekday: day.weekday || null, muscles: {} };
+  const dayFb = session.muscles;
+  const saveRating = (muscle, field, value) =>
+    persistSessionFeedback({ ...sessionFeedback, [sessionKey]: { ...session, ts: session.ts || Date.now(), muscles: { ...dayFb, [muscle]: { ...dayFb[muscle], [field]: value } } } });
 
   // Skip day only marks exercises with no entry this week, tagged viaDay so that Resume day
   // undoes exactly those: logged sets and individually skipped exercises are never touched.
@@ -548,7 +566,7 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
         </div>
       </div>
 
-      {musclesWithHistory.length > 0 && <RecoveryCheck key={day.id} muscles={musclesWithHistory} weekFeedback={weekFb} onSave={saveSoreness} />}
+      {musclesWithHistory.length > 0 && <RecoveryCheck key={day.id} muscles={musclesWithHistory} dayFeedback={dayFb} onSave={(muscle, value) => saveRating(muscle, "soreness", value)} />}
 
       <div className="space-y-3">
         {day.exercises.map((ex) => <ExerciseCard key={ex.id} exercise={ex} logs={logs} week={week} unit={unit} program={program} persistLogs={persistLogs} bodyweight={bodyweight} drafts={drafts} />)}
@@ -562,7 +580,7 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
           </button>
         </div>
       )}
-      {finishOpen && <FinishModal muscles={musclesOrdered} weekFeedback={weekFb} onSave={saveFinishField} onClose={() => setFinishOpen(false)} />}
+      {finishOpen && <FinishModal muscles={musclesOrdered} dayFeedback={dayFb} onSave={saveRating} onClose={() => setFinishOpen(false)} />}
     </div>
   );
 }
@@ -706,7 +724,8 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
       return { weight: Number(r.weight) || 0, reps: c + assist, assist };
     }).filter((r) => r.reps > 0 || r.weight > 0);
     const next = { ...logs };
-    next[exercise.id] = { ...(next[exercise.id] || {}), [week]: { sets: clean, rir: rir === "" ? null : Number(rir), deload: meso.isDeload, ts: Date.now() } };
+    // ts stays at the first log, so editing a session later doesn't change which one came first
+    next[exercise.id] = { ...(next[exercise.id] || {}), [week]: { sets: clean, rir: rir === "" ? null : Number(rir), deload: meso.isDeload, ts: (logged && existing.ts) || Date.now() } };
     persistLogs(next); drafts.clear(exercise.id, week); setDirty(false);
   };
 
@@ -905,7 +924,7 @@ function ProgressView({ program, logs, unit, bodyweight }) {
 }
 
 /* ============================== FEEDBACK COMPONENTS ============================== */
-function RecoveryCheck({ muscles, weekFeedback, onSave }) {
+function RecoveryCheck({ muscles, dayFeedback, onSave }) {
   const [dismissed, setDismissed] = useState(false);
   if (dismissed) return null;
   return (
@@ -919,7 +938,7 @@ function RecoveryCheck({ muscles, weekFeedback, onSave }) {
       </div>
       <div className="space-y-3">
         {muscles.map((muscle) => {
-          const current = weekFeedback?.[muscle]?.soreness;
+          const current = dayFeedback?.[muscle]?.soreness;
           return (
             <div key={muscle}>
               <div className="mb-1 font-medium" style={{ fontSize: 12, color: muscleColor(muscle) }}>{muscle}</div>
@@ -938,12 +957,12 @@ function RecoveryCheck({ muscles, weekFeedback, onSave }) {
   );
 }
 
-function FinishModal({ muscles, weekFeedback, onSave, onClose }) {
+function FinishModal({ muscles, dayFeedback, onSave, onClose }) {
   return (
     <Modal title="Finish session" subtitle="Optional — how did each muscle feel today?" onClose={onClose}>
       <div className="space-y-5">
         {muscles.map((muscle) => {
-          const fb = weekFeedback?.[muscle] || {};
+          const fb = dayFeedback?.[muscle] || {};
           const BtnRow = ({ opts, field }) => (
             <div className="flex flex-wrap gap-1">
               {opts.map(({ v, label }) => (
@@ -986,7 +1005,7 @@ function FbPill({ label, color }) {
 }
 
 /* ============================== VOLUME ============================== */
-function VolumeView({ program, logs, week, meso, feedback }) {
+function VolumeView({ program, logs, week, meso, sessionFeedback, legacyFeedback }) {
   const counts = {};
   allExercises(program).forEach((ex) => {
     const sets = logs[ex.id]?.[week]?.sets?.filter((s) => s.reps > 0) || [];
@@ -994,6 +1013,19 @@ function VolumeView({ program, logs, week, meso, feedback }) {
   });
   const data = Object.entries(counts).map(([muscle, sets]) => ({ muscle, sets })).sort((a, b) => b.sets - a.sets);
   const total = data.reduce((a, d) => a + d.sets, 0);
+  // Muscles with no counted sets are included too, so ratings outlive a deleted day.
+  const rated = [...new Set([...data.map((d) => d.muscle), ...MUSCLES])]
+    .map((muscle) => ({ muscle, sessions: muscleSessions(sessionFeedback, legacyFeedback, muscle).filter((s) => s.week === week).reverse() }))
+    .filter((r) => r.sessions.length);
+  const renderRatings = ({ legacy, day, weekday, ratings }) => (
+    <>
+      <span className="text-zinc-400" style={{ fontSize: 11 }}>{legacy ? "Day not recorded" : (weekday ? weekday + " · " : "") + day}</span>
+      {ratings.soreness != null && <FbPill label={fbLabel(SORENESS_OPTS, ratings.soreness)} color="#fbbf24" />}
+      {ratings.pump != null && <FbPill label={"Pump: " + fbLabel(PUMP_OPTS, ratings.pump)} color="#34d399" />}
+      {ratings.joints != null && ratings.joints > 0 && <FbPill label={"Joints: " + fbLabel(JOINTS_OPTS, ratings.joints)} color="#fb7185" />}
+      {ratings.workload != null && <FbPill label={fbLabel(WORKLOAD_OPTS, ratings.workload)} color="#818cf8" />}
+    </>
+  );
 
   return (
     <div>
@@ -1018,28 +1050,26 @@ function VolumeView({ program, logs, week, meso, feedback }) {
             respond well to about 10–20 hard sets per week, though the right number is individual and worth dialing
             in across a mesocycle. Informational, not a prescription.
           </p>
-          {data.some(({ muscle }) => feedback?.[week]?.[muscle]) && (
-            <div className="rounded-xl border border-zinc-800 p-4 mt-4" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
-              <Eyebrow>Session feedback</Eyebrow>
-              <div className="mt-3 space-y-2">
-                {data.map(({ muscle, sets }) => {
-                  const fb = feedback?.[week]?.[muscle];
-                  if (!fb) return null;
-                  return (
-                    <div key={muscle} className="flex items-center gap-2 flex-wrap">
-                      <span style={{ color: muscleColor(muscle), fontSize: 13, minWidth: 88 }}>{muscle}</span>
-                      <span className="font-mono text-zinc-600" style={{ fontSize: 11, minWidth: 36 }}>{sets}×</span>
-                      {fb.soreness != null && <FbPill label={fbLabel(SORENESS_OPTS, fb.soreness)} color="#fbbf24" />}
-                      {fb.pump != null && <FbPill label={"Pump: " + fbLabel(PUMP_OPTS, fb.pump)} color="#34d399" />}
-                      {fb.joints != null && fb.joints > 0 && <FbPill label={"Joints: " + fbLabel(JOINTS_OPTS, fb.joints)} color="#fb7185" />}
-                      {fb.workload != null && <FbPill label={fbLabel(WORKLOAD_OPTS, fb.workload)} color="#818cf8" />}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </>
+      )}
+      {rated.length > 0 && (
+        <div className="rounded-xl border border-zinc-800 p-4 mt-4" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
+          <Eyebrow>Session feedback</Eyebrow>
+          <div className="mt-3 space-y-3">
+            {rated.map(({ muscle, sessions }) => (
+              <div key={muscle}>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span style={{ color: muscleColor(muscle), fontSize: 13, minWidth: 88 }}>{muscle}</span>
+                  <span className="font-mono text-zinc-600" style={{ fontSize: 11, minWidth: 36 }}>{counts[muscle] || 0}×</span>
+                  {sessions.length === 1 && renderRatings(sessions[0])}
+                </div>
+                {sessions.length > 1 && sessions.map((s) => (
+                  <div key={s.dayId || "legacy"} className="flex items-center gap-2 flex-wrap mt-1" style={{ paddingLeft: 12 }}>{renderRatings(s)}</div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1236,7 +1266,7 @@ function VolumeTargets({ program, persistProgram }) {
   );
 }
 
-function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts }) {
+function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts, clearFeedback }) {
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // dayId for exercise picker
   const [splitOpen, setSplitOpen] = useState(false);
@@ -1282,7 +1312,7 @@ function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs
     const url = URL.createObjectURL(blob); const a = document.createElement("a");
     a.href = url; a.download = "overload-data.json"; a.click(); URL.revokeObjectURL(url);
   };
-  const resetAll = () => { if (window.confirm("Erase all logs and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); } };
+  const resetAll = () => { if (window.confirm("Erase all logs and ratings and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); clearFeedback(); } };
 
   const m = program.meso;
   return (

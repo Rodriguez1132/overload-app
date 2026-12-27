@@ -11,7 +11,8 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   custom grid templates the code uses **inline `style={{...}}`** on purpose — keep that pattern.
 - Persistence goes through `window.storage` (async get/set/delete/list). In production that
   comes from `src/storage-shim.js` (localStorage). Do NOT call localStorage directly in App.jsx.
-- Keys used: `wt_program`, `wt_logs`, `wt_settings`, `wt_feedback`, `wt_drafts`.
+- Keys used: `wt_program`, `wt_logs`, `wt_settings`, `wt_session_feedback`, `wt_drafts`,
+  `wt_feedback` (old ratings, read-only).
 
 ## Data model
 - **program**: `{ name, meso, days: [ { id, name, weekday, exercises: [ { id, name, muscle,
@@ -38,21 +39,31 @@ All UI and logic live in `src/App.jsx` (default export `App`).
 - **drafts** (`wt_drafts`): `{ [exerciseId]: { [week]: { rows:[{weight,repStr}], rir } } }`, raw input
   strings typed but not yet logged. Written by `ExerciseCard` on every edit, restored by `load()`,
   cleared by Log/Update or when input is back to its start state (`isUnchanged`). Never read by `suggest`, Progress or Volume. Skipping keeps the draft.
-- **feedback** (`wt_feedback`): `{ [week]: { [muscle]: { soreness?, pump?, joints?, workload? } } }`.
+- **session feedback** (`wt_session_feedback`): `{ ["<week>:<dayId>"]: { week, dayId, day, weekday, ts,
+  muscles: { [muscle]: { soreness?, pump?, joints?, workload? } } } }`, one record per training day.
+  `day` / `weekday` / `ts` are set when first rated and never updated, so ratings stay readable after a
+  split change (day ids change). `soreness` is about recovery from the *previous* session of that
+  muscle; the other three are about the session itself.
+- **old feedback** (`wt_feedback`): `{ [week]: { [muscle]: {...same ratings} } }`. Read-only, only cleared
+  by Reset everything. No day was saved, and a second day in a week overwrote the first.
+- **Reading ratings**: use `muscleSessions(sessionFeedback, legacyFeedback, muscle)`. It merges both keys
+  into `[{ week, dayId, day, weekday, ts, legacy?, ratings }]`, newest first (week, then `ts`).
   All values are integers; absent key = unanswered (never store `undefined`).
   - `soreness`: 0=not sore, 1=healed early, 2=just right, 3=still sore.
   - `pump`: 0=low, 1=good, 2=incredible.
   - `joints`: 0=none, 1=mild, 2=moderate, 3=significant.
   - `workload`: 0=too light, 1=perfect, 2=very hard, 3=overdone.
   **Stage 1 (capture + display) — DONE.** Components:
-  - `RecoveryCheck`: soreness per muscle at session start. Gated to muscles with at least
-    one prior logged week (nothing to be sore from otherwise). Dismissible via ×; resets
+  - `RecoveryCheck`: soreness per muscle at session start. Gated to muscles
+    logged in an earlier week (any day or past routine) or on another day this week before this
+    session, which starts at its first logged exercise. So a log's `ts` is its *first* log time;
+    Update keeps it. Dismissible via ×; resets
     on day switch via `key={day.id}`. Skippable; never blocks logging.
   - `FinishModal` (via "Finish session" button): pump / joint feel / workload per muscle,
     at session end. Button appears once any set on the day is logged. Muscles ordered by
     last-exercise position in the day. Saves immediately on tap. Optional; skippable.
-  - Volume tab "Session feedback" card: reads `wt_feedback[week]` and shows colored pills
-    next to each muscle's set count when data exists. Joints=0 (no pain) is suppressed.
+  - Volume tab "Session feedback" card: colored pills per muscle, one line per day when
+    a muscle was rated on more than one day that week. Joints=0 (no pain) is suppressed.
   See "Stage 2" section below for what's next.
 
 ## Progression engine (function `suggest`)
@@ -128,7 +139,7 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   (e.g. ≈ 6).
 
 ## Stage 2 — Autoregulation (pending)
-Read `wt_feedback` at the start of each new week and adjust the suggested set count per
+Read ratings (`muscleSessions`) at the start of each new week and adjust the suggested set count per
 muscle in `suggest()` before the week's sessions begin.
 
 **Signal → action mapping (draft):**
@@ -141,8 +152,8 @@ muscle in `suggest()` before the week's sessions begin.
 **Open design questions before implementing:**
 1. ~~When a muscle earns an extra set, which exercise gets it?~~ **Decided:** the one from
    `volumeTargetFor(program, muscle)` (user's choice in Routine, default last of the week).
-2. All four signals need null-handling: `wt_feedback[w]?.[muscle]?.[field]` may be
-   absent for any combination of week, muscle, or field. Must degrade gracefully to the
+2. All four signals need null-handling: any session, muscle or field may be
+   absent, and `legacy` sessions can mix answers from two days. Must degrade gracefully to the
    static set-count baseline when feedback is missing.
 3. One week vs two consecutive weeks before acting: single-week response is noisier
    (one bad session) but faster; two-week confirmation is more reliable.
