@@ -5,3 +5,14 @@ dist
 server/.env
 .DS_Store
 *.log
+
+# Private settings (the .env.example templates are kept)
+.env.*
+!.env.example
+
+# Backups exported from the app
+overload-backup-*.json
+overload-before-import-*.json
+
+# Leftover old copy of the project
+/overload-app/

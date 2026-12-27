@@ -91,7 +91,8 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   the progression bar). This keeps coloring consistent with what earns a weight increase.
 
 ## Weight cascade (ExerciseCard)
-- Fresh week: `build()` seeds only **row 0** with `sug.weight`; rows 1+ start as `""`.
+- Fresh week: `build()` seeds only **row 0** with `sug.weight`; rows 1+ start as `""`. A suggested 0
+  (bodyweight only) stays `""` with a "0" placeholder, so a typed weight can still fill down; it logs as 0.
 - `cascadeAll(arr)`: single top-to-bottom carry-forward pass — each empty row inherits the
   last-seen filled weight, each filled row becomes the new carry value. Pure function, so
   it can be applied anywhere rows are (re)built, not just on blur.
@@ -105,6 +106,8 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
 ## Bodyweight exercises
 - `LIB` exercises include `equipment: "Bodyweight"` where appropriate.
 - `bwLabel(added)`: formats added weight as "BW", "BW+25", "BW−20 assisted".
+- `flipSign(i)`: the +/− button in the weight box (phone number pads have no minus). Shown once the weight
+  isn't 0. Rows directly below with the same weight and no reps switch too.
 - `totalOf(added)` in ExerciseCard: `(isBW && bwSet) ? bodyweight + added : added`.
 - `workingWeight(sets)`: auto-detects BW via `hasNonPositive`; includes ≤ 0 weights in the
   modal-weight calculation so BW-only (weight=0) is handled correctly.
@@ -174,12 +177,22 @@ Per muscle, suggests adding or dropping one set and waits for Accept / Dismiss. 
 
 ## Good next tasks / ideas
 - Cross-device sync (replace storage-shim with a backend; keep the same window.storage API).
-- PWA manifest + service worker for true offline/home-screen install.
 - Per-set RIR (currently one RIR per exercise per session).
 - Rest timer; 1RM test mode.
 
 ## iOS / App Store
 - This is a PWA (manifest + `public/sw.js` + apple-touch-icon/meta in index.html). Add to Home Screen on iOS gives a full-screen app, free.
+- **Offline and updates**: `offlineFiles()` in vite.config.js writes the file list and version into the built
+  `sw.js`, which saves the whole app at once. `main.jsx` checks for a new version on every open or return and
+  reloads into it if nothing was touched since, else on the next return; never while a `role="dialog"` is
+  open. Only the app's own files are cached. Development has no service worker (main.jsx removes it).
+- **Paths are relative** (`base: "./"`, manifest, sw) so the app works in a folder. Don't add `/...` URLs.
+- **Phone layout**: header, main and Modal use `env(safe-area-inset-*)`. On touch screens `index.css` makes
+  every field 16px (iOS zooms in below that). `RepInput` uses the number pad plus a "/" button.
+- **Saving files**: `saveJSON` uses the share sheet on touch devices and a download elsewhere. It returns
+  false on cancel, and Import then stops.
+- A home-screen app keeps its own data, separate from Safari and from other addresses. Move data with
+  Export / Import.
 - App Store path is Capacitor (config + deps + `ios:*` scripts present). Requires a Mac + Xcode + Apple Developer ($99/yr) + review. No UI rewrite — it loads the built web app.
 - Storage swap for native durability (keep the same window.storage interface):
   In `src/storage-shim.js`, when running under Capacitor (`window.Capacitor?.isNativePlatform?.()`),

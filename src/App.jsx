@@ -468,11 +468,21 @@ function parseBackup(text) {
     loggedExercises: Object.values(data.logs).filter((l) => Object.values(l).some(hasReps)).length,
   };
 }
-function downloadJSON(name, data) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+const jsonFile = (name, text) => new File([text], name, { type: "application/json" });
+/* phones and tablets that can share files; laptops keep the normal download, even if they can share too */
+const usesShareSheet = () => !!window.matchMedia?.("(pointer: coarse)").matches && !!navigator.canShare?.({ files: [jsonFile("test.json", "{}")] });
+/* Resolves to false if the share sheet was cancelled. Must be called straight from a tap. */
+async function saveJSON(name, data) {
+  const file = jsonFile(name, JSON.stringify(data, null, 2));
+  if (usesShareSheet()) {
+    try { await navigator.share({ files: [file] }); return true; }
+    catch (e) { if (e.name === "AbortError") return false; throw e; }
+  }
+  const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
 }
 const fileStamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
 
@@ -585,11 +595,14 @@ export default function App() {
     app: "overload", version: BACKUP_VERSION, exportedAt: new Date().toISOString(),
     program, logs, settings: { week, unit, bodyweight }, sessionFeedback, oldFeedback: legacyFeedback, drafts: draftsRef.current,
   });
-  const exportData = () => downloadJSON(`overload-backup-${fileStamp()}.json`, backupNow());
-  // `data` comes from parseBackup. Downloads the current data first, then replaces it all or not at all.
+  const exportData = () => saveJSON(`overload-backup-${fileStamp()}.json`, backupNow()).catch(() => window.alert("The backup couldn't be saved. Please try again."));
+  // `data` comes from parseBackup. Saves the current data first, then replaces it all or not at all.
   const importData = async ({ data, weeks }) => {
     const safety = `overload-before-import-${fileStamp()}.json`;
-    downloadJSON(safety, backupNow());
+    let saved;
+    try { saved = await saveJSON(safety, backupNow()); }
+    catch (e) { throw new Error("Your current data couldn't be backed up, so nothing was imported."); }
+    if (!saved) throw new Error("You cancelled saving the backup of your current data, so nothing was imported.");
     const p = normalizeProgram(data.program);
     // Older exports have no settings: keep this device's unit and bodyweight, and open the last logged week.
     const s = data.settings || { week: weeks[weeks.length - 1] || 1, unit, bodyweight };
@@ -614,8 +627,8 @@ export default function App() {
   const meso = mesoInfo(program, week);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      <header className="sticky top-0 z-20 border-b border-zinc-800 bg-zinc-950">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100" style={{ paddingLeft: "env(safe-area-inset-left)", paddingRight: "env(safe-area-inset-right)" }}>
+      <header className="sticky top-0 z-20 border-b border-zinc-800 bg-zinc-950" style={{ paddingTop: "env(safe-area-inset-top)" }}>
         <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="rounded-lg bg-indigo-500 flex items-center justify-center" style={{ height: 32, width: 32 }}><Dumbbell size={18} className="text-white" /></div>
@@ -647,7 +660,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 py-5" style={{ paddingBottom: 96 }}>
+      <main className="max-w-3xl mx-auto px-4 py-5" style={{ paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
         {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} sessionFeedback={sessionFeedback} persistSessionFeedback={persistSessionFeedback} drafts={drafts} legacyFeedback={legacyFeedback} decideVolume={decideVolume} />}
         {tab === "progress" && <ProgressView program={program} logs={logs} unit={unit} bodyweight={bodyweight} />}
         {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} sessionFeedback={sessionFeedback} legacyFeedback={legacyFeedback} decideVolume={decideVolume} undoVolume={undoVolume} />}
@@ -787,6 +800,7 @@ function parseRep(str) {
 /* single field: "8" or "8/2" (clean / assisted), colored live */
 function RepInput({ value, goal, onChange }) {
   const [foc, setFoc] = useState(false);
+  const input = useRef(null);
   const sanitize = (s) => s.replace(/[^0-9/]/g, "").replace(/\/+/g, "/").replace(/^\//, "").slice(0, 7);
   const parts = value.split("/");
   const a = parts[0] || "";
@@ -805,9 +819,12 @@ function RepInput({ value, goal, onChange }) {
   const cleanColor = hasAssist ? REP_ORANGE : (hitClean ? REP_GREEN : REP_ORANGE);
   const base = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14, lineHeight: "20px", boxSizing: "border-box", padding: "8px", border: "1px solid transparent", borderRadius: 8 };
 
+  // The phone's number pad has no "/", so this types it. Focus stays in the box to keep the pad open.
+  const addSlash = () => { onChange(a + "/"); input.current.focus(); };
+
   return (
     <div style={{ position: "relative" }}>
-      <div aria-hidden style={{ ...base, background: "#09090b", border: "1px solid " + border, boxShadow: glow, whiteSpace: "pre", overflow: "hidden", color: REP_GHOST, transition: "box-shadow .12s, border-color .12s" }}>
+      <div aria-hidden className="rep-text" style={{ ...base, background: "#09090b", border: "1px solid " + border, boxShadow: glow, whiteSpace: "pre", overflow: "hidden", color: REP_GHOST, transition: "box-shadow .12s, border-color .12s" }}>
         {value === "" ? ("\u2248 " + goal) : (
           <span>
             <span style={{ color: cleanColor }}>{a}</span>
@@ -816,9 +833,13 @@ function RepInput({ value, goal, onChange }) {
           </span>
         )}
       </div>
-      <input type="text" inputMode="text" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+      <input ref={input} type="text" inputMode="numeric" autoCapitalize="off" autoCorrect="off" spellCheck={false}
         value={value} onChange={(e) => onChange(sanitize(e.target.value))} onFocus={() => setFoc(true)} onBlur={() => setFoc(false)}
         style={{ ...base, position: "absolute", top: 0, left: 0, width: "100%", height: "100%", background: "transparent", color: "transparent", caretColor: "#e4e4e7", borderColor: "transparent", outline: "none" }} />
+      {a !== "" && !hasAssist && (
+        <button type="button" aria-label="Add assisted reps" onMouseDown={(e) => e.preventDefault()} onClick={addSlash} className="font-mono text-zinc-400 hover:text-zinc-100"
+          style={{ position: "absolute", top: 0, right: 0, height: "100%", width: 40, fontSize: 16, borderLeft: "1px solid #27272a" }}>/</button>
+      )}
     </div>
   );
 }
@@ -875,7 +896,7 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
   const build = () => {
     if (existing?.sets?.length)
       return existing.sets.map((s) => ({ weight: isBW ? String(s.weight ?? 0) : String(s.weight || ""), repStr: s.assist ? `${(s.reps || 0) - s.assist}/${s.assist}` : (s.reps ? String(s.reps) : "") }));
-    return Array.from({ length: sug.setCount }, (_, idx) => ({ weight: idx === 0 ? (isBW ? String(sug.weight) : (sug.weight ? String(sug.weight) : "")) : "", repStr: "" }));
+    return Array.from({ length: sug.setCount }, (_, idx) => ({ weight: idx === 0 && sug.weight ? String(sug.weight) : "", repStr: "" }));
   };
   // Single top-to-bottom carry-forward pass: empty rows inherit the last-seen filled
   // weight, filled rows become the new carry value. Equivalent to blur-triggered
@@ -922,6 +943,14 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
 
   const update = (i, f, v) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, [f]: v } : r));
+    setDirty(true);
+  };
+  // The phone's number pad has no minus sign. Rows below with the same weight and no reps yet switch too.
+  const flipSign = (i) => {
+    const from = rows[i].weight, to = from.startsWith("-") ? from.slice(1) : "-" + from;
+    let end = i + 1;
+    while (end < rows.length && rows[end].weight === from && rows[end].repStr === "") end++;
+    setRows(rows.map((r, idx) => idx >= i && idx < end ? { ...r, weight: to } : r));
     setDirty(true);
   };
   const cascadeWeight = () => setRows(prev => cascadeAll(prev));
@@ -1035,8 +1064,14 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
         {rows.map((r, i) => (
           <div key={i} className="grid items-center gap-2" style={{ gridTemplateColumns: COLS }}>
             <span className="font-mono text-zinc-500 text-center" style={{ fontSize: 14 }}>{i + 1}</span>
-            <input type="number" inputMode="decimal" value={r.weight} onChange={(e) => update(i, "weight", e.target.value)} onBlur={cascadeWeight} placeholder={isBW ? String(sug.weight) : (sug.weight ? String(sug.weight) : "")}
-              className="bg-zinc-950 rounded-lg px-2 py-2 font-mono text-zinc-100 focus:outline-none" style={{ fontSize: 14, minWidth: 0, border: "1px solid " + (weightHit(r.weight) ? "rgba(52,211,153,0.55)" : "#27272a") }} />
+            <div style={{ position: "relative", minWidth: 0 }}>
+              <input type="number" inputMode="decimal" value={r.weight} onChange={(e) => update(i, "weight", e.target.value)} onBlur={cascadeWeight} placeholder={isBW ? String(sug.weight) : (sug.weight ? String(sug.weight) : "")}
+                className="w-full bg-zinc-950 rounded-lg px-2 py-2 font-mono text-zinc-100 focus:outline-none" style={{ fontSize: 14, lineHeight: "20px", paddingRight: isBW ? 44 : 8, border: "1px solid " + (weightHit(r.weight) ? "rgba(52,211,153,0.55)" : "#27272a") }} />
+              {isBW && Number(r.weight) !== 0 && (
+                <button type="button" aria-label="Switch between added and assisted weight" onMouseDown={(e) => e.preventDefault()} onClick={(e) => { flipSign(i); e.currentTarget.previousElementSibling.focus(); }} className="font-mono text-zinc-400 hover:text-zinc-100"
+                  style={{ position: "absolute", top: 0, right: 0, height: "100%", width: 40, fontSize: 14, borderLeft: "1px solid #27272a" }}>+/−</button>
+              )}
+            </div>
             <RepInput value={r.repStr} goal={r.repStr !== "" ? goalForSet(0, r.weight) : goalForSet(i, r.weight)} onChange={(v) => update(i, "repStr", v)} />
             <button onClick={() => removeSet(i)} className="text-zinc-600 hover:text-rose-400 flex justify-center"><X size={15} /></button>
           </div>
@@ -1358,12 +1393,12 @@ function buildSplit(split, prev, logs) {
 function Modal({ title, subtitle, onClose, children }) {
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.65)", zIndex: 50, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={(e) => e.stopPropagation()} className="w-full" style={{ maxWidth: 560, maxHeight: "86vh", background: "#0c0c0f", border: "1px solid #27272a", borderTopLeftRadius: 16, borderTopRightRadius: 16, display: "flex", flexDirection: "column" }}>
+      <div role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()} className="w-full" style={{ maxWidth: 560, maxHeight: "86vh", background: "#0c0c0f", border: "1px solid #27272a", borderTopLeftRadius: 16, borderTopRightRadius: 16, display: "flex", flexDirection: "column" }}>
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
           <div><div className="font-semibold">{title}</div>{subtitle && <div className="text-zinc-500" style={tiny}>{subtitle}</div>}</div>
           <button onClick={onClose} className="text-zinc-500 hover:text-zinc-200"><X size={18} /></button>
         </div>
-        <div style={{ overflowY: "auto" }} className="px-4 py-3">{children}</div>
+        <div style={{ overflowY: "auto", paddingBottom: "calc(12px + env(safe-area-inset-bottom))" }} className="px-4 pt-3">{children}</div>
       </div>
     </div>
   );
@@ -1535,7 +1570,7 @@ function ImportBackup({ importData }) {
       {step && (
         <Modal title="Import backup" subtitle={step.error ? "Nothing was changed" : step.done ? "Import complete" : "Check what's in this file first"} onClose={close}>
           {step.error && <p className="text-rose-400" style={{ fontSize: 14 }}>{step.error}</p>}
-          {step.done && <p className="text-zinc-300" style={{ fontSize: 14 }}>Your previous data was downloaded as {step.done}.</p>}
+          {step.done && <p className="text-zinc-300" style={{ fontSize: 14 }}>Your previous data was saved as {step.done}.</p>}
           {b && (
             <>
               <div className="space-y-2">
@@ -1547,7 +1582,7 @@ function ImportBackup({ importData }) {
                 This replaces everything on this device: routine, logs, ratings and unsaved sets.
                 {b.version > 1 ? " Settings are replaced too." : " This older file has no ratings or unsaved sets, so those will be cleared. Your unit and bodyweight stay."}
               </p>
-              <p className="text-zinc-500 mt-2" style={{ fontSize: 12 }}>A backup of your current data downloads first.</p>
+              <p className="text-zinc-500 mt-2" style={{ fontSize: 12 }}>{usesShareSheet() ? "First you'll be asked to save a backup of your current data. If you cancel that, nothing is imported." : "A backup of your current data downloads first."}</p>
             </>
           )}
           <div className="flex gap-2 mt-4">
@@ -1636,7 +1671,7 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
           </div>
           <div className="flex items-center gap-2">
             <Eyebrow>Bodyweight</Eyebrow>
-            <input type="number" inputMode="decimal" value={bodyweight ?? ""} onChange={(e) => persistBodyweight(e.target.value === "" ? null : Number(e.target.value))} placeholder="—" className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13, width: 64 }} />
+            <input type="number" inputMode="decimal" value={bodyweight ?? ""} onChange={(e) => persistBodyweight(e.target.value === "" ? null : Number(e.target.value))} placeholder="—" className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13, width: 76 }} />
             <span className="text-zinc-500" style={tiny}>{unit}</span>
           </div>
         </div>

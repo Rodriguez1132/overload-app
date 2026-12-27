@@ -4,3 +4,8 @@
 
 html, body, #root { height: 100%; }
 body { margin: 0; background: #09090b; }
+
+/* iOS zooms the page when a focused field's text is under 16px. .rep-text is the visible text of RepInput. */
+@media (pointer: coarse) {
+  input, select, textarea, .rep-text { font-size: 16px !important; }
+}
