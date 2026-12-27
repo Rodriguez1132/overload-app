@@ -222,6 +222,22 @@ function cleanE1RMOfEntry(entry) {
   if (!entry?.sets) return 0;
   return entry.sets.reduce((m, s) => Math.max(m, epley1RM(s.weight, cleanOf(s))), 0);
 }
+// Did `entry` beat `prev`? Bodyweight sets store only the added weight (0 = BW, negative = assisted),
+// so they are compared on total load, or set against set when bodyweight isn't known.
+function madeProgress(exercise, entry, prev, bodyweight) {
+  if (exercise.equipment !== "Bodyweight") return cleanE1RMOfEntry(entry) > cleanE1RMOfEntry(prev);
+  const cleanSets = entry.sets.filter((s) => cleanOf(s) > 0);
+  if (bodyweight > 0) {
+    // unrounded, so a small weight increase isn't lost
+    const best = (sets) => Math.max(0, ...sets.map((s) => (bodyweight + s.weight) * (1 + cleanOf(s) / 30)));
+    return best(cleanSets) > best(prev.sets.filter((s) => cleanOf(s) > 0));
+  }
+  // More clean reps at the same weight, or more weight for at least the same clean reps, and not
+  // something a set from the previous week already matched.
+  const matches = (a, b) => a.weight >= b.weight && cleanOf(a) >= cleanOf(b);
+  const prevSets = prev.sets.filter((s) => s.reps > 0);
+  return cleanSets.some((s) => prevSets.some((p) => matches(s, p)) && !prevSets.some((p) => matches(p, s)));
+}
 function workingWeeksDesc(logsForEx, beforeWeek) {
   if (!logsForEx) return [];
   return Object.keys(logsForEx).map(Number)
@@ -238,7 +254,7 @@ function workingWeight(sets) {
   return Number(e[0][0]);
 }
 
-function suggest(exercise, logsForEx, week, program) {
+function suggest(exercise, logsForEx, week, program, bodyweight = null) {
   const meso = mesoInfo(program, week);
   const m = meso.settings;
   const base = exercise.sets;
@@ -280,7 +296,7 @@ function suggest(exercise, logsForEx, week, program) {
 
   // 3) stall: grinding at failure with no clean progress vs the week before
   const prevWeek = weeks.length > 1 ? weeks[1] : null;
-  const improved = prevWeek != null ? cleanE1RMOfEntry(entry) > cleanE1RMOfEntry(logsForEx[prevWeek]) : true;
+  const improved = prevWeek != null ? madeProgress(exercise, entry, logsForEx[prevWeek], bodyweight) : true;
   if (grinding && !improved)
     return { action: "stall", weight: w, reps: Math.min(exercise.repHigh, maxTotal + 1), setCount, lastWeek: refWeek, lastSets,
       note: prevWeek != null
@@ -593,7 +609,7 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
   const bwSet = bodyweight != null;
   const totalOf = (added) => (isBW && bwSet) ? bodyweight + added : added;
   const logsForEx = logs[exercise.id];
-  const sug = useMemo(() => suggest(exercise, logsForEx, week, program), [exercise, logsForEx, week, program]);
+  const sug = useMemo(() => suggest(exercise, logsForEx, week, program, bodyweight), [exercise, logsForEx, week, program, bodyweight]);
   const refE1RM = useMemo(() => {
     if (!logsForEx) return 0;
     const bwAdd = (isBW && bwSet) ? bodyweight : 0;

@@ -92,6 +92,9 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   modal-weight calculation so BW-only (weight=0) is handled correctly.
 - `refE1RM` in ExerciseCard is inlined (not `bestE1RMHistory`) so the BW offset can be added
   before `epley1RM`. `ProgressView` similarly applies a `bwOff` before charting e1RM/volume.
+- `madeProgress` (stall check in `suggest`): Bodyweight exercises compare total load e1RM using the
+  current bodyweight for both weeks. If bodyweight isn't set, they compare sets directly (more clean
+  reps at the same added weight, or more added weight for the same clean reps).
 - Bodyweight is stored in `wt_settings` and set via a number input in Routine → Units.
 
 ## Splits & exercises
