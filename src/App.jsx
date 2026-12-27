@@ -86,6 +86,20 @@ const LIB = [
   ["Hanging Leg Raise", "Abs", "hypertrophy", "Bodyweight"], ["Cable Crunch", "Abs", "hypertrophy", "Cable"], ["Plank", "Abs", "moderate", "Bodyweight"], ["Ab Wheel", "Abs", "moderate", "Bodyweight"], ["Crunch", "Abs", "pump", "Bodyweight"],
 ].map(([name, muscle, style, equipment]) => ({ name, muscle, style, equipment }));
 const LIB_BY_NAME = Object.fromEntries(LIB.map((e) => [e.name, e]));
+/* sample-routine names that differ from the library's name for the same lift */
+const LIB_ALIASES = { "Bench Press": "Barbell Bench Press", "Incline DB Press": "Incline Dumbbell Press" };
+/* for comparing names: "pull up " and "Pull-up" are the same exercise */
+const nameKey = (name) => name.toLowerCase().replace(/[\s-]+/g, " ").trim();
+const LIB_BY_KEY = Object.fromEntries([...LIB.map((e) => [nameKey(e.name), e]), ...Object.entries(LIB_ALIASES).map(([alias, name]) => [nameKey(alias), LIB_BY_NAME[name]])]);
+const sameLift = (a, b) => (LIB_BY_KEY[nameKey(a)]?.name ?? nameKey(a)) === (LIB_BY_KEY[nameKey(b)]?.name ?? nameKey(b));
+/* `customs` plus any exercise in the routine that is in neither the library nor `customs` */
+function withRoutineCustoms(customs, program) {
+  const all = [...customs];
+  program.days.flatMap((d) => d.exercises).forEach(({ name, muscle, style, equipment, sets, repLow, repHigh, inc }) => {
+    if (nameKey(name) && !LIB_BY_KEY[nameKey(name)] && !all.some((c) => sameLift(c.name, name))) all.push({ id: uid(), name: name.trim(), muscle, style, equipment, sets, repLow, repHigh, inc });
+  });
+  return all;
+}
 
 /* ============================== split presets ============================== */
 /* d(name, weekday, [exercise names]) — names must exist in LIB. */
@@ -99,6 +113,11 @@ const SPLITS = [
     d("Full Body A", "Mon", ["Barbell Bench Press", "Barbell Row", "Back Squat", "Lateral Raise", "Barbell Curl"]),
     d("Full Body B", "Wed", ["Overhead Press", "Lat Pulldown", "Romanian Deadlift", "Incline Dumbbell Press", "Triceps Pushdown"]),
     d("Full Body C", "Fri", ["Incline Barbell Press", "Seated Cable Row", "Leg Press", "Hammer Curl", "Lateral Raise"]),
+  ]},
+  { key: "upper3", name: "Upper Body", sub: "3 days · no leg work", days: [
+    d("Upper A", "Mon", ["Barbell Bench Press", "Barbell Row", "Overhead Press", "Pull-up", "Barbell Curl", "Triceps Pushdown"]),
+    d("Upper B", "Wed", ["Incline Dumbbell Press", "Lat Pulldown", "Lateral Raise", "Face Pull", "Hammer Curl", "Overhead Triceps Ext"]),
+    d("Upper C", "Fri", ["Machine Chest Press", "Seated Cable Row", "Seated DB Press", "Reverse Pec Deck", "Incline Curl", "Skull Crusher"]),
   ]},
   { key: "ul4", name: "Upper / Lower", sub: "4 days · balanced & popular", days: [
     d("Upper A", "Mon", ["Barbell Bench Press", "Barbell Row", "Overhead Press", "Lat Pulldown", "Barbell Curl", "Triceps Pushdown"]),
@@ -441,9 +460,10 @@ const BACKUP_CHECKS = {
   settings: (s) => isObj(s) && isNum(s.week) && isWeek(s.week) && ["lb", "kg"].includes(s.unit) && optional(s.bodyweight, isNum),
   sessionFeedback: (f) => each(f, (s) => isObj(s) && isNum(s.week) && isStr(s.dayId) && isStr(s.day) && optional(s.weekday, isStr) && isNum(s.ts) && isRatings(s.muscles)),
   oldFeedback: (f) => byWeek(f, isRatings),
+  customExercises: (c) => Array.isArray(c) && c.every(isExercise) && new Set(c.map((e) => e.id)).size === c.length,
   drafts: (d) => each(d, (weeks) => byWeek(weeks, (x) => isObj(x) && isStr(x.rir) && Array.isArray(x.rows) && x.rows.every((r) => isObj(r) && isStr(r.weight) && isStr(r.repStr)))),
 };
-const BACKUP_NAMES = { program: "routine", logs: "workout log", settings: "settings", sessionFeedback: "ratings", oldFeedback: "older ratings", drafts: "unsaved sets" };
+const BACKUP_NAMES = { program: "routine", logs: "workout log", settings: "settings", sessionFeedback: "ratings", oldFeedback: "older ratings", drafts: "unsaved sets", customExercises: "custom exercises" };
 /* Checks a backup file's text without changing anything. Throws an Error whose message is shown to the user. */
 function parseBackup(text) {
   let file;
@@ -454,6 +474,7 @@ function parseBackup(text) {
   if (version > BACKUP_VERSION) throw new Error("This backup was made by a newer version of Overload. Update the app, then try again.");
   const data = {};
   for (const key of version === 1 ? ["program", "logs"] : Object.keys(BACKUP_CHECKS)) {
+    if (key === "customExercises" && file[key] === undefined) continue; // exported before customs were saved
     if (file[key] === undefined) throw new Error(`This backup is incomplete: the ${BACKUP_NAMES[key]} part is missing.`);
     if (!BACKUP_CHECKS[key](file[key])) throw new Error(`This backup is damaged: the ${BACKUP_NAMES[key]} part isn't valid.`);
     data[key] = file[key];
@@ -540,6 +561,7 @@ export default function App() {
   const [dayId, setDayId] = useState(null);
   const [legacyFeedback, setLegacyFeedback] = useState({}); // wt_feedback: read-only, one rating per muscle per week
   const [sessionFeedback, setSessionFeedback] = useState({});
+  const [customs, setCustoms] = useState([]); // the user's own exercises, as listed in the exercise picker
   const draftsRef = useRef({}); // a ref: cards read drafts only when they load, so typing needn't re-render App
 
   useEffect(() => {
@@ -551,6 +573,10 @@ export default function App() {
       const sf = await loadKey("wt_session_feedback", {});
       draftsRef.current = await loadKey("wt_drafts", {});
       await saveKey("wt_program", p);
+      // First run with a saved list: start it with the custom exercises already in the routine.
+      let c = await loadKey("wt_custom_exercises", null);
+      if (!c) { c = withRoutineCustoms([], p); await saveKey("wt_custom_exercises", c); }
+      setCustoms(c);
       setProgram(p); setLogs(l); setWeek(s.week || 1); setUnit(s.unit || "lb"); setBodyweight(s.bodyweight ?? null); setLegacyFeedback(fb); setSessionFeedback(sf);
       const today = p.days.find((d) => d.weekday === todayLabel());
       setDayId((today || p.days[0])?.id || null);
@@ -560,6 +586,7 @@ export default function App() {
 
   const persistLogs = (n) => { setLogs(n); saveKey("wt_logs", n); };
   const persistProgram = (n) => { setProgram(n); saveKey("wt_program", n); };
+  const persistCustoms = (n) => { setCustoms(n); saveKey("wt_custom_exercises", n); };
   const persistSettings = (w, u, bw) => saveKey("wt_settings", { week: w, unit: u, bodyweight: bw ?? null });
   const changeWeek = (d) => { const w = Math.max(1, week + d); setWeek(w); persistSettings(w, unit, bodyweight); };
   const persistBodyweight = (bw) => { setBodyweight(bw); persistSettings(week, unit, bw); };
@@ -593,7 +620,7 @@ export default function App() {
 
   const backupNow = () => ({
     app: "overload", version: BACKUP_VERSION, exportedAt: new Date().toISOString(),
-    program, logs, settings: { week, unit, bodyweight }, sessionFeedback, oldFeedback: legacyFeedback, drafts: draftsRef.current,
+    program, logs, settings: { week, unit, bodyweight }, sessionFeedback, oldFeedback: legacyFeedback, drafts: draftsRef.current, customExercises: customs,
   });
   const exportData = () => saveJSON(`overload-backup-${fileStamp()}.json`, backupNow()).catch(() => window.alert("The backup couldn't be saved. Please try again."));
   // `data` comes from parseBackup. Saves the current data first, then replaces it all or not at all.
@@ -606,8 +633,10 @@ export default function App() {
     const p = normalizeProgram(data.program);
     // Older exports have no settings: keep this device's unit and bodyweight, and open the last logged week.
     const s = data.settings || { week: weeks[weeks.length - 1] || 1, unit, bodyweight };
-    const next = { wt_program: p, wt_logs: data.logs, wt_settings: { week: s.week, unit: s.unit, bodyweight: s.bodyweight ?? null }, wt_session_feedback: data.sessionFeedback || {}, wt_feedback: data.oldFeedback || {}, wt_drafts: data.drafts || {} };
-    const before = { wt_program: program, wt_logs: logs, wt_settings: { week, unit, bodyweight }, wt_session_feedback: sessionFeedback, wt_feedback: legacyFeedback, wt_drafts: draftsRef.current };
+    const next = { wt_program: p, wt_logs: data.logs, wt_settings: { week: s.week, unit: s.unit, bodyweight: s.bodyweight ?? null }, wt_session_feedback: data.sessionFeedback || {}, wt_feedback: data.oldFeedback || {}, wt_drafts: data.drafts || {},
+      // Older backups have no list: keep this device's, plus any in the backup's routine.
+      wt_custom_exercises: data.customExercises || withRoutineCustoms(customs, p) };
+    const before = { wt_program: program, wt_logs: logs, wt_settings: { week, unit, bodyweight }, wt_session_feedback: sessionFeedback, wt_feedback: legacyFeedback, wt_drafts: draftsRef.current, wt_custom_exercises: customs };
     for (const k in next) await saveKey(k, next[k]);
     // saveKey hides failures (e.g. storage full), so read everything back.
     for (const k in next) if (JSON.stringify(await loadKey(k, null)) !== JSON.stringify(next[k])) {
@@ -615,6 +644,7 @@ export default function App() {
       throw new Error("This device couldn't store the backup, probably because its storage is full. Your data was put back as it was.");
     }
     draftsRef.current = next.wt_drafts;
+    setCustoms(next.wt_custom_exercises);
     setProgram(p); setLogs(next.wt_logs); setWeek(s.week); setUnit(s.unit); setBodyweight(s.bodyweight ?? null);
     setSessionFeedback(next.wt_session_feedback); setLegacyFeedback(next.wt_feedback);
     setDayId((p.days.find((d) => d.weekday === todayLabel()) || p.days[0])?.id || null);
@@ -651,7 +681,7 @@ export default function App() {
         <div className="max-w-3xl mx-auto px-4">
           <nav className="flex gap-1" style={{ marginBottom: -1 }}>
             {[["train", "Train", Dumbbell], ["progress", "Progress", TrendingUp], ["volume", "Volume", BarChart3], ["routine", "Routine", Settings]].map(([id, label, Icon]) => (
-              <button key={id} onClick={() => setTab(id)} className={"flex items-center gap-1 px-3 py-2 " + (tab === id ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-300")}
+              <button key={id} onClick={() => setTab(id)} className={"flex items-center gap-1 px-2 sm:px-3 py-2 " + (tab === id ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-300")}
                 style={{ borderBottom: "2px solid " + (tab === id ? "#6366f1" : "transparent"), fontSize: 14 }}>
                 <Icon size={15} /> {label}
               </button>
@@ -664,7 +694,7 @@ export default function App() {
         {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} sessionFeedback={sessionFeedback} persistSessionFeedback={persistSessionFeedback} drafts={drafts} legacyFeedback={legacyFeedback} decideVolume={decideVolume} />}
         {tab === "progress" && <ProgressView program={program} logs={logs} unit={unit} bodyweight={bodyweight} />}
         {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} sessionFeedback={sessionFeedback} legacyFeedback={legacyFeedback} decideVolume={decideVolume} undoVolume={undoVolume} />}
-        {tab === "routine" && <RoutineView program={program} logs={logs} week={week} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} clearFeedback={clearFeedback} exportData={exportData} importData={importData} />}
+        {tab === "routine" && <RoutineView program={program} logs={logs} week={week} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} clearFeedback={clearFeedback} exportData={exportData} importData={importData} customs={customs} persistCustoms={persistCustoms} />}
       </main>
     </div>
   );
@@ -734,7 +764,7 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
   return (
     <div>
       <Eyebrow>This week</Eyebrow>
-      <div className="grid gap-1 mt-2 mb-2" style={{ gridTemplateColumns: "repeat(7, 1fr)" }}>
+      <div className="grid gap-1 mt-2 mb-2" style={{ gridTemplateColumns: "repeat(7, minmax(0, auto))" }}>
         {WEEKDAYS.map((wd) => {
           const d = program.days.find((x) => x.weekday === wd);
           const isToday = wd === today; const active = d && d.id === day.id;
@@ -742,7 +772,7 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
             <button key={wd} disabled={!d} onClick={() => d && setDayId(d.id)}
               className={"rounded-lg border px-1 py-2 text-center " + (active ? "border-indigo-500 bg-indigo-500" : d ? "border-zinc-800 bg-zinc-900 hover:border-zinc-700" : "border-zinc-900 bg-zinc-950")}>
               <div className="uppercase" style={{ ...tinier, color: isToday ? "#818cf8" : "#71717a" }}>{wd}</div>
-              <div className="truncate" style={{ fontSize: 11, color: active ? "#fff" : d ? "#d4d4d8" : "#3f3f46" }}>{d ? d.name : "Rest"}</div>
+              <div className="truncate" title={d?.name} style={{ fontSize: 11, color: active ? "#fff" : d ? "#d4d4d8" : "#3f3f46" }}>{d ? d.name : "Rest"}</div>
             </button>
           );
         })}
@@ -1358,8 +1388,6 @@ const exFromLib = (entry) => {
   const st = STYLES[e.style] || STYLES.moderate;
   return { id: uid(), name: e.name, muscle: e.muscle, style: e.style, equipment: e.equipment || "Barbell", sets: 3, repLow: st.low, repHigh: st.high, inc: st.inc };
 };
-/* sample-routine names that differ from the library's name for the same lift */
-const LIB_ALIASES = { "Bench Press": "Barbell Bench Press", "Incline DB Press": "Incline Dumbbell Press" };
 const libName = (e) => LIB_ALIASES[e.name] || e.name;
 const lastLoggedWeek = (logsForEx) => Math.max(0, ...Object.keys(logsForEx || {}).map(Number).filter((w) => (logsForEx[w].sets || []).some((s) => s.reps > 0)));
 /* Logs are keyed by exercise id, so a matching lift keeps its old id (each id used once, most
@@ -1404,79 +1432,132 @@ function Modal({ title, subtitle, onClose, children }) {
   );
 }
 
-function ExercisePicker({ onAdd, onCustom, onClose }) {
+const NEW_CUSTOM = { name: "", muscle: "Chest", equipment: "", // no default: the wrong equipment gives wrong targets
+  style: "moderate", sets: 3, repLow: 6, repHigh: 10, inc: 5 };
+/* Create or edit an exercise in the custom list. `form.id` is set when editing. */
+function CustomForm({ initial, customs, unit, onSave, onUseExisting, onBack, onClose }) {
+  const [form, setForm] = useState(initial);
+  const set = (patch) => setForm({ ...form, ...patch });
+  const name = form.name.trim();
+  const twin = name ? LIB_BY_KEY[nameKey(name)] || customs.find((c) => c.id !== form.id && sameLift(c.name, name)) : null;
+  const chip = (on) => "px-2 py-1 rounded-md border font-medium transition-colors " + (on ? "bg-indigo-500 border-indigo-500 text-white" : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-500");
+  return (
+    <Modal title={form.id ? "Edit custom exercise" : "Custom exercise"} subtitle={form.id ? "Changes this list only. Your routine and history stay the same." : "Saved to your list, so you can add it again later"} onClose={onClose}>
+      <div className="space-y-3">
+        <label className="text-zinc-500 block" style={tiny}>Name
+          <input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Landmine Press" autoFocus={!form.id} className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
+        </label>
+        {twin && (
+          <div className="rounded-lg border border-zinc-700 px-3 py-2" style={{ fontSize: 13 }}>
+            <p className="text-amber-400 break-words">{twin.name} is already in the list ({twin.muscle} · {twin.equipment}).{form.id ? " Choose another name." : ""}</p>
+            {!form.id && <button onClick={() => onUseExisting(twin)} className="mt-2 w-full rounded-lg bg-indigo-600 hover:bg-indigo-500 py-2 text-white font-medium">Add that one instead</button>}
+          </div>
+        )}
+        <label className="text-zinc-500 block" style={tiny}>Muscle group
+          <select value={form.muscle} onChange={(e) => set({ muscle: e.target.value })} className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }}>
+            {MUSCLES.map((mm) => <option key={mm}>{mm}</option>)}
+          </select>
+        </label>
+        <div>
+          <div className="text-zinc-500 mb-1" style={tiny}>Equipment{!form.equipment && <span className="text-amber-400"> · pick one</span>}</div>
+          <div className="flex flex-wrap gap-1">
+            {EQUIPMENT.map((eq) => (
+              <button key={eq} onClick={() => set({ equipment: eq })}
+                className={"px-2 py-1 rounded-md border text-xs font-medium transition-colors " + (form.equipment === eq ? "border-transparent text-zinc-900" : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-500")}
+                style={form.equipment === eq ? { backgroundColor: equipColor(eq), borderColor: equipColor(eq), fontSize: 11 } : { fontSize: 11 }}>
+                {eq}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <div className="text-zinc-500 mb-1" style={tiny}>Rep range</div>
+          <div className="flex flex-wrap gap-1">
+            {Object.entries(STYLES).map(([k, v]) => (
+              <button key={k} onClick={() => set({ style: k, repLow: v.low, repHigh: v.high, inc: v.inc })} className={chip(form.style === k)} style={{ fontSize: 11 }}>{v.label} {v.low}–{v.high}</button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <NumField label="Sets" value={form.sets} min={1} max={20} onChange={(v) => set({ sets: v })} />
+          <NumField label={"Weight step (" + unit + ")"} value={form.inc} min={0.25} max={100} step={0.25} onChange={(v) => set({ inc: v })} />
+          <NumField label="Rep low" value={form.repLow} min={1} max={form.repHigh} onChange={(v) => set({ repLow: v, style: styleFromRange(v, form.repHigh) })} />
+          <NumField label="Rep high" value={form.repHigh} min={form.repLow} max={100} onChange={(v) => set({ repHigh: v, style: styleFromRange(form.repLow, v) })} />
+        </div>
+        <div className="flex gap-2 pt-1">
+          <button onClick={onBack} className="flex-1 rounded-lg border border-zinc-700 py-2 text-zinc-400 hover:text-zinc-200" style={{ fontSize: 14 }}>Back</button>
+          <button onClick={() => onSave({ ...form, name })} disabled={!name || !form.equipment || !!twin} className="flex-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 py-2 text-white font-medium" style={{ fontSize: 14 }}>{form.id ? "Save changes" : "Save and add"}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function ExercisePicker({ day, unit, customs, persistCustoms, onAdd, onClose }) {
   const [q, setQ] = useState("");
   const [equipFilter, setEquipFilter] = useState("All");
-  const [customForm, setCustomForm] = useState(null); // null | { name, muscle, equipment }
+  const [form, setForm] = useState(null); // the custom exercise being created or edited
   const ql = q.trim().toLowerCase();
-  const filtered = LIB.filter((e) => {
-    const matchQ = !ql || e.name.toLowerCase().includes(ql) || e.muscle.toLowerCase().includes(ql) || (e.equipment || "").toLowerCase().includes(ql);
-    const matchEq = equipFilter === "All" || e.equipment === equipFilter;
+  const filtered = [...customs.map((c) => ({ ...c, custom: true })), ...LIB].filter((e) => {
+    const matchQ = !ql || [e.name, e.muscle, e.equipment || "", e.custom ? "custom" : ""].some((x) => x.toLowerCase().includes(ql));
+    const matchEq = equipFilter === "All" || (equipFilter === "Custom" ? e.custom : e.equipment === equipFilter);
     return matchQ && matchEq;
   });
   const byMuscle = {};
   filtered.forEach((e) => { (byMuscle[e.muscle] = byMuscle[e.muscle] || []).push(e); });
+  const add = ({ custom, ...entry }) => onAdd(entry);
 
-  if (customForm !== null) {
-    return (
-      <Modal title="Custom exercise" subtitle="Add an exercise not in the library" onClose={onClose}>
-        <div className="space-y-3">
-          <label className="text-zinc-500 block" style={tiny}>Name
-            <input value={customForm.name} onChange={(e) => setCustomForm({ ...customForm, name: e.target.value })} placeholder="e.g. Landmine Press" autoFocus className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
-          </label>
-          <label className="text-zinc-500 block" style={tiny}>Muscle group
-            <select value={customForm.muscle} onChange={(e) => setCustomForm({ ...customForm, muscle: e.target.value })} className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }}>
-              {MUSCLES.map((mm) => <option key={mm}>{mm}</option>)}
-            </select>
-          </label>
-          <div>
-            <div className="text-zinc-500 mb-1" style={tiny}>Equipment</div>
-            <div className="flex flex-wrap gap-1">
-              {EQUIPMENT.map((eq) => (
-                <button key={eq} onClick={() => setCustomForm({ ...customForm, equipment: eq })}
-                  className={"px-2 py-1 rounded-md border text-xs font-medium transition-colors " + (customForm.equipment === eq ? "border-transparent text-zinc-900" : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-500")}
-                  style={customForm.equipment === eq ? { backgroundColor: equipColor(eq), borderColor: equipColor(eq), fontSize: 11 } : { fontSize: 11 }}>
-                  {eq}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="flex gap-2 pt-1">
-            <button onClick={() => setCustomForm(null)} className="flex-1 rounded-lg border border-zinc-700 py-2 text-zinc-400 hover:text-zinc-200" style={{ fontSize: 14 }}>Back</button>
-            <button onClick={() => onCustom(customForm)} disabled={!customForm.name.trim()} className="flex-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 py-2 text-white font-medium" style={{ fontSize: 14 }}>Add exercise</button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
+  const saveForm = (c) => {
+    if (c.id) { persistCustoms(customs.map((x) => (x.id === c.id ? c : x))); setForm(null); }
+    else if (onAdd(c)) persistCustoms([...customs, { ...c, id: uid() }]);
+  };
+  const remove = ({ id, name }) => {
+    if (window.confirm(`Delete ${name} from your custom list? Your routine and history stay the same.`)) persistCustoms(customs.filter((c) => c.id !== id));
+  };
 
+  if (form) return <CustomForm initial={form} customs={customs} unit={unit} onSave={saveForm} onUseExisting={onAdd} onBack={() => setForm(null)} onClose={onClose} />;
+
+  const tag = (text, color, background) => <span className="rounded px-1 py-0 font-medium" style={{ fontSize: 10, backgroundColor: background, color }}>{text}</span>;
   return (
-    <Modal title="Add exercise" subtitle="Tap to add — keep tapping to add several" onClose={onClose}>
+    <Modal title="Add exercise" subtitle={"Tap one to add it to " + day.name} onClose={onClose}>
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search exercises, muscles, or equipment…" autoFocus className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 mb-2 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
       <div className="flex gap-1 flex-wrap mb-3">
-        {["All", ...EQUIPMENT].map((eq) => (
+        {["All", ...EQUIPMENT, ...(customs.length ? ["Custom"] : [])].map((eq) => (
           <button key={eq} onClick={() => setEquipFilter(eq)}
             className={"px-2 py-1 rounded-md border font-medium transition-colors " + (equipFilter === eq ? "border-transparent text-zinc-900" : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:border-zinc-500")}
-            style={equipFilter === eq ? { backgroundColor: eq === "All" ? "#6366f1" : equipColor(eq), borderColor: "transparent", fontSize: 11 } : { fontSize: 11 }}>
+            style={equipFilter === eq ? { backgroundColor: EQUIPMENT.includes(eq) ? equipColor(eq) : "#6366f1", borderColor: "transparent", fontSize: 11 } : { fontSize: 11 }}>
             {eq}
           </button>
         ))}
       </div>
-      <button onClick={() => setCustomForm({ name: "", muscle: "Chest", equipment: "Bodyweight" })} className="w-full text-left rounded-lg border border-dashed border-zinc-700 px-3 py-2 mb-3 text-zinc-300 hover:border-zinc-600" style={{ fontSize: 14 }}>+ Custom exercise…</button>
-      {MUSCLES.filter((mm) => byMuscle[mm]).map((mm) => (
+      <button onClick={() => setForm(NEW_CUSTOM)} className="w-full text-left rounded-lg border border-dashed border-zinc-700 px-3 py-2 mb-3 text-zinc-300 hover:border-zinc-600" style={{ fontSize: 14 }}>+ Custom exercise…</button>
+      {[...new Set([...MUSCLES, ...Object.keys(byMuscle)])].filter((mm) => byMuscle[mm]).map((mm) => (
         <div key={mm} className="mb-3">
           <div className="uppercase mb-1" style={{ ...tinier, color: muscleColor(mm) }}>{mm}</div>
           <div className="space-y-1">
-            {byMuscle[mm].map((e) => (
-              <button key={e.name} onClick={() => onAdd(e)} className="w-full flex items-center justify-between rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 hover:border-zinc-700" style={{ fontSize: 14 }}>
-                <span className="text-left">{e.name}</span>
-                <span className="flex items-center gap-1 shrink-0 ml-2">
-                  <span className="rounded px-1 py-0 font-medium" style={{ fontSize: 10, backgroundColor: equipColor(e.equipment) + "22", color: equipColor(e.equipment) }}>{e.equipment}</span>
-                  <span className="rounded px-1 py-0 font-medium" style={{ fontSize: 10, backgroundColor: "#18181b", color: "#71717a" }}>{STYLES[e.style]?.label || e.style}</span>
-                  <Plus size={13} className="text-zinc-600 ml-1" />
-                </span>
-              </button>
-            ))}
+            {byMuscle[mm].map((e) => {
+              const inDay = day.exercises.some((x) => sameLift(x.name, e.name));
+              return (
+                <div key={e.id || e.name} className="flex rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700">
+                  <button onClick={() => add(e)} className="flex-1 flex items-center justify-between px-3 py-2" style={{ fontSize: 14, minWidth: 0 }}>
+                    <span className="text-left break-words" style={{ minWidth: 0 }}>{e.name}</span>
+                    <span className="flex items-center gap-1 shrink-0 ml-2">
+                      {inDay && tag("Added", "#34d399", "rgba(52,211,153,0.14)")}
+                      {e.custom && tag("Custom", "#a5b4fc", "rgba(99,102,241,0.2)")}
+                      {tag(e.equipment, equipColor(e.equipment), equipColor(e.equipment) + "22")}
+                      {!e.custom && tag(STYLES[e.style]?.label || e.style, "#71717a", "#18181b")}
+                      {inDay ? <Check size={13} className="text-emerald-400 ml-1" /> : <Plus size={13} className="text-zinc-600 ml-1" />}
+                    </span>
+                  </button>
+                  {e.custom && (
+                    <>
+                      <button onClick={() => setForm(customs.find((c) => c.id === e.id))} aria-label={"Edit " + e.name} className="px-2 border-l border-zinc-800 text-zinc-500 hover:text-zinc-200"><Pencil size={14} /></button>
+                      <button onClick={() => remove(e)} aria-label={"Delete " + e.name} className="px-2 border-l border-zinc-800 text-zinc-500 hover:text-rose-400"><Trash2 size={14} /></button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       ))}
@@ -1485,11 +1566,52 @@ function ExercisePicker({ onAdd, onCustom, onClose }) {
   );
 }
 
+/* usual weekdays for 1 to 7 training days */
+const SCRATCH_WEEKDAYS = [["Mon"], ["Mon", "Thu"], ["Mon", "Wed", "Fri"], ["Mon", "Tue", "Thu", "Fri"], WEEKDAYS.slice(0, 5), WEEKDAYS.slice(0, 6), WEEKDAYS];
+function ScratchForm({ onCreate, onBack, onClose }) {
+  const [count, setCount] = useState(3);
+  const [names, setNames] = useState(Array(7).fill(""));
+  const [weekdays, setWeekdays] = useState(SCRATCH_WEEKDAYS[2]);
+  const setAt = (list, i, v) => list.map((x, idx) => (idx === i ? v : x));
+  const days = weekdays.map((weekday, i) => ({ name: names[i].trim() || `Day ${i + 1}`, weekday: weekday || null, ex: [] }));
+  return (
+    <Modal title="Start from scratch" subtitle="Set up empty days, then add your own exercises" onClose={onClose}>
+      <div className="text-zinc-500 mb-1" style={tiny}>Days per week</div>
+      <div className="grid gap-1 mb-3" style={{ gridTemplateColumns: "repeat(7, 1fr)" }}>
+        {SCRATCH_WEEKDAYS.map((preset, i) => (
+          <button key={i} onClick={() => { setCount(i + 1); setWeekdays(preset); }} aria-pressed={count === i + 1} className={"rounded-lg border py-2 font-medium " + (count === i + 1 ? "bg-indigo-500 border-indigo-500 text-white" : "bg-zinc-900 border-zinc-700 text-zinc-400")} style={{ fontSize: 14 }}>{i + 1}</button>
+        ))}
+      </div>
+      <div className="space-y-2">
+        {weekdays.map((weekday, i) => (
+          <div key={i} className="flex gap-2">
+            <input value={names[i]} onChange={(e) => setNames(setAt(names, i, e.target.value))} aria-label={`Name of day ${i + 1}`} placeholder={`Day ${i + 1}`} className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14, minWidth: 0 }} />
+            <select value={weekday} onChange={(e) => setWeekdays(setAt(weekdays, i, e.target.value))} aria-label={`Weekday of day ${i + 1}`} className="shrink-0 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-zinc-300 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }}>
+              <option value="">— day —</option>{WEEKDAYS.map((wd) => <option key={wd} value={wd} disabled={wd !== weekday && weekdays.includes(wd)}>{wd}</option>)}
+            </select>
+          </div>
+        ))}
+      </div>
+      <p className="text-zinc-500 mt-3" style={{ fontSize: 12 }}>This replaces your current routine. Your logged history and custom exercises are kept.</p>
+      <div className="flex gap-2 mt-3">
+        <button onClick={onBack} className="flex-1 rounded-lg border border-zinc-700 py-2 text-zinc-400 hover:text-zinc-200" style={{ fontSize: 14 }}>Back</button>
+        <button onClick={() => onCreate({ name: "My Program", days })} className="flex-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 py-2 text-white font-medium" style={{ fontSize: 14 }}>Create days</button>
+      </div>
+    </Modal>
+  );
+}
+
 function SplitPicker({ onApply, onClose }) {
+  const [scratch, setScratch] = useState(false);
+  if (scratch) return <ScratchForm onCreate={onApply} onBack={() => setScratch(false)} onClose={onClose} />;
   return (
     <Modal title="Choose a split" subtitle="A starting template you can fully edit after" onClose={onClose}>
-      <p className="text-zinc-500 mb-3" style={{ fontSize: 12 }}>Pick a template to start from, then rename days, swap exercises, and move weekdays however you like. This replaces your current routine; your logged history is kept.</p>
+      <p className="text-zinc-500 mb-3" style={{ fontSize: 12 }}>Pick a template to start from, then rename days, swap exercises, and move weekdays however you like. This replaces your current routine; your logged history and custom exercises are kept.</p>
       <div className="space-y-2">
+        <button onClick={() => setScratch(true)} className="w-full text-left rounded-xl border border-dashed border-zinc-700 px-4 py-3 hover:border-indigo-500">
+          <div className="font-semibold">Start from scratch</div>
+          <div className="text-zinc-500" style={{ fontSize: 12 }}>1 to 7 empty days that you name and fill yourself</div>
+        </button>
         {SPLITS.map((s) => (
           <button key={s.key} onClick={() => onApply(s)} className="w-full text-left rounded-xl bg-zinc-900 border border-zinc-800 px-4 py-3 hover:border-indigo-500">
             <div className="flex items-center justify-between">
@@ -1561,7 +1683,7 @@ function ImportBackup({ importData }) {
     ["Exported", b.date ? b.date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Date not recorded (older export)"],
     ["Weeks logged", b.weeks.length ? `${b.weeks.length} (${b.weeks.length > 1 ? `weeks ${b.weeks[0]} to ${b.weeks[b.weeks.length - 1]}` : `week ${b.weeks[0]}`})` : "None"],
     ["Exercises", `${b.exercises} in the routine, ${b.loggedExercises} with logged sets`],
-    ["Also includes", b.version > 1 ? "Settings, ratings, unsaved sets" : "Nothing else"],
+    ["Also includes", [b.version > 1 && "Settings, ratings, unsaved sets", b.data.customExercises && `${b.data.customExercises.length} custom exercise${b.data.customExercises.length === 1 ? "" : "s"}`].filter(Boolean).join(", ") || "Nothing else"],
   ];
   return (
     <>
@@ -1581,6 +1703,7 @@ function ImportBackup({ importData }) {
               <p className="text-amber-400 mt-4" style={{ fontSize: 13 }}>
                 This replaces everything on this device: routine, logs, ratings and unsaved sets.
                 {b.version > 1 ? " Settings are replaced too." : " This older file has no ratings or unsaved sets, so those will be cleared. Your unit and bodyweight stay."}
+                {b.data.customExercises ? " Your custom exercises are replaced too." : " It has no list of custom exercises, so yours stay and any in its routine are added."}
               </p>
               <p className="text-zinc-500 mt-2" style={{ fontSize: 12 }}>{usesShareSheet() ? "First you'll be asked to save a backup of your current data. If you cancel that, nothing is imported." : "A backup of your current data downloads first."}</p>
             </>
@@ -1595,10 +1718,18 @@ function ImportBackup({ importData }) {
   );
 }
 
-function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts, clearFeedback, exportData, importData }) {
+function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts, clearFeedback, exportData, importData, customs, persistCustoms }) {
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // dayId for exercise picker
   const [splitOpen, setSplitOpen] = useState(false);
+  const [added, setAdded] = useState(null); // id of the exercise just added, highlighted briefly
+  const addedRow = useRef(null);
+  useEffect(() => {
+    if (!added) return;
+    addedRow.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const t = setTimeout(() => setAdded(null), 2500);
+    return () => clearTimeout(t);
+  }, [added]);
 
   const setMeso = (patch) => persistProgram({ ...program, meso: { ...program.meso, ...patch } });
   const addDay = () => persistProgram({ ...program, days: [...program.days, { id: uid(), name: "New Day", weekday: null, exercises: [] }] });
@@ -1622,21 +1753,21 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
     if (key === "custom") { updateExercise(dayId, exId, { style: "custom" }); return; }
     const s = STYLES[key]; updateExercise(dayId, exId, { style: key, repLow: s.low, repHigh: s.high, inc: s.inc });
   };
-  const addFromLib = (entry) => {
-    const ex = exFromLib(entry);
+  // Adds to the day whose picker is open, then shows the new exercise there. False if the user backs out.
+  const addExercise = (entry) => {
+    const day = program.days.find((d) => d.id === picker);
+    if (day.exercises.some((e) => sameLift(e.name, entry.name)) && !window.confirm(`${entry.name} is already in ${day.name}. Add it again?`)) return false;
+    const ex = entry.sets ? { ...entry, id: uid() } : exFromLib(entry); // customs carry their own settings
     persistProgram({ ...program, days: program.days.map((d) => d.id === picker ? { ...d, exercises: [...d.exercises, ex] } : d) });
-  };
-  const addCustom = (fields) => {
-    const e = { id: uid(), name: fields.name || "New Exercise", muscle: fields.muscle || "Chest", equipment: fields.equipment || "Bodyweight", style: "moderate", sets: 3, repLow: 6, repHigh: 10, inc: 5 };
-    persistProgram({ ...program, days: program.days.map((d) => d.id === picker ? { ...d, exercises: [...d.exercises, e] } : d) });
-    setEditing(e.id); setPicker(null);
+    setPicker(null); setAdded(ex.id);
+    return true;
   };
   const applySplit = (split) => {
-    if (window.confirm(`Replace your routine with "${split.name} · ${split.days.length} days"? Your logged history is kept.`)) {
+    if (window.confirm(`Replace your routine with "${split.name} · ${split.days.length} day${split.days.length === 1 ? "" : "s"}"? Your logged history is kept.`)) {
       persistProgram(buildSplit(split, program, logs)); setSplitOpen(false);
     }
   };
-  const resetAll = () => { if (window.confirm("Erase all logs and ratings and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); clearFeedback(); } };
+  const resetAll = () => { if (window.confirm("Erase all logs, ratings and custom exercises, and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); clearFeedback(); persistCustoms([]); } };
 
   const m = program.meso;
   const changeLabel = (ex) => {
@@ -1652,11 +1783,11 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
       <div className="rounded-xl border border-zinc-800 p-4" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
         <Eyebrow>Mesocycle</Eyebrow>
         <div className="grid grid-cols-2 gap-3 mt-2">
-          <NumField label="Block length (weeks)" value={m.length} onChange={(v) => setMeso({ length: Math.max(1, v) })} />
-          <NumField label="Start RIR" value={m.startRIR} onChange={(v) => setMeso({ startRIR: Math.max(0, v) })} />
+          <NumField label="Block length (weeks)" value={m.length} min={1} max={52} onChange={(v) => setMeso({ length: v })} />
+          <NumField label="Start RIR" value={m.startRIR} min={0} max={10} onChange={(v) => setMeso({ startRIR: v })} />
           <ToggleField label="Last week is deload" value={m.deload} onChange={(v) => setMeso({ deload: v })} />
           <ToggleField label="Auto-add a set each week" value={m.addSet} onChange={(v) => setMeso({ addSet: v })} />
-          <NumField label="Max sets per exercise" value={maxSetsOf(program)} onChange={(v) => setMeso({ maxSets: Math.max(1, v) })} />
+          <NumField label="Max sets per exercise" value={maxSetsOf(program)} min={1} max={20} onChange={(v) => setMeso({ maxSets: v })} />
         </div>
         <p className="text-zinc-500 mt-3" style={{ fontSize: 11 }}>RIR drops one per week ({m.startRIR}→0), then the deload week backs off load and sets.</p>
       </div>
@@ -1671,7 +1802,7 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
           </div>
           <div className="flex items-center gap-2">
             <Eyebrow>Bodyweight</Eyebrow>
-            <input type="number" inputMode="decimal" value={bodyweight ?? ""} onChange={(e) => persistBodyweight(e.target.value === "" ? null : Number(e.target.value))} placeholder="—" className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13, width: 76 }} />
+            <NumInput label="Bodyweight" value={bodyweight} min={1} max={1500} step={0.01} onChange={persistBodyweight} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13, width: 76 }} />
             <span className="text-zinc-500" style={tiny}>{unit}</span>
           </div>
         </div>
@@ -1686,19 +1817,19 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
       {program.days.map((day, di) => (
         <div key={day.id} className="rounded-xl border border-zinc-800" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
           <div className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
-            <div className="flex flex-col">
+            <div className="flex flex-col shrink-0">
               <button onClick={() => moveDay(day.id, -1)} disabled={di === 0} className={di === 0 ? "text-zinc-800" : "text-zinc-600 hover:text-zinc-300"}><ChevronUp size={14} /></button>
               <button onClick={() => moveDay(day.id, 1)} disabled={di === program.days.length - 1} className={di === program.days.length - 1 ? "text-zinc-800" : "text-zinc-600 hover:text-zinc-300"}><ChevronDown size={14} /></button>
             </div>
-            <input value={day.name} onChange={(e) => patchDay(day.id, { name: e.target.value })} className="bg-transparent font-semibold focus:outline-none focus:bg-zinc-800 rounded px-1 flex-1" />
-            <select value={day.weekday || ""} onChange={(e) => patchDay(day.id, { weekday: e.target.value || null })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-zinc-300 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13 }}>
+            <input value={day.name} onChange={(e) => patchDay(day.id, { name: e.target.value })} aria-label="Day name" className="bg-transparent font-semibold focus:outline-none focus:bg-zinc-800 rounded px-1 flex-1" style={{ minWidth: 0 }} />
+            <select value={day.weekday || ""} onChange={(e) => patchDay(day.id, { weekday: e.target.value || null })} aria-label="Weekday" className="shrink-0 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-zinc-300 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 13 }}>
               <option value="">— day —</option>{WEEKDAYS.map((wd) => <option key={wd} value={wd}>{wd}</option>)}
             </select>
-            <button onClick={() => removeDay(day.id)} className="text-zinc-600 hover:text-rose-400"><Trash2 size={15} /></button>
+            <button onClick={() => removeDay(day.id)} aria-label="Delete day" className="shrink-0 text-zinc-600 hover:text-rose-400"><Trash2 size={15} /></button>
           </div>
           <div>
             {day.exercises.map((ex, ei) => (
-              <div key={ex.id} className="px-4 py-3 border-b border-zinc-800">
+              <div key={ex.id} ref={added === ex.id ? addedRow : null} className="px-4 py-3 border-b border-zinc-800" style={{ transition: "background-color .5s", backgroundColor: added === ex.id ? "rgba(99,102,241,0.3)" : "transparent" }}>
                 {editing === ex.id ? (
                   <div className="space-y-2">
                     <input value={ex.name} onChange={(e) => updateExercise(day.id, ex.id, { name: e.target.value })} placeholder="Exercise name" className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
@@ -1719,29 +1850,29 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
                           {EQUIPMENT.map((eq) => <option key={eq}>{eq}</option>)}
                         </select>
                       </label>
-                      <NumField label="Sets" value={ex.sets} onChange={(v) => updateExercise(day.id, ex.id, { sets: v })} />
-                      <NumField label="Rep low" value={ex.repLow} onChange={(v) => updateExercise(day.id, ex.id, { repLow: v, style: "custom" })} />
-                      <NumField label="Rep high" value={ex.repHigh} onChange={(v) => updateExercise(day.id, ex.id, { repHigh: v, style: "custom" })} />
-                      <NumField label={"Weight step (" + unit + ")"} value={ex.inc} onChange={(v) => updateExercise(day.id, ex.id, { inc: v })} />
+                      <NumField label="Sets" value={ex.sets} min={1} max={20} onChange={(v) => updateExercise(day.id, ex.id, { sets: v })} />
+                      <NumField label="Rep low" value={ex.repLow} min={1} max={ex.repHigh} onChange={(v) => updateExercise(day.id, ex.id, { repLow: v, style: styleFromRange(v, ex.repHigh) })} />
+                      <NumField label="Rep high" value={ex.repHigh} min={ex.repLow} max={100} onChange={(v) => updateExercise(day.id, ex.id, { repHigh: v, style: styleFromRange(ex.repLow, v) })} />
+                      <NumField label={"Weight step (" + unit + ")"} value={ex.inc} min={0.25} max={100} step={0.25} onChange={(v) => updateExercise(day.id, ex.id, { inc: v })} />
                     </div>
                     <button onClick={() => setEditing(null)} className="text-indigo-400 hover:text-indigo-300" style={{ fontSize: 14 }}>Done</button>
                   </div>
                 ) : (
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="flex flex-col">
+                    <div className="flex items-center gap-2" style={{ minWidth: 0 }}>
+                      <div className="flex flex-col shrink-0">
                         <button onClick={() => moveExercise(day.id, ex.id, -1)} disabled={ei === 0} className={ei === 0 ? "text-zinc-800" : "text-zinc-600 hover:text-zinc-300"}><ChevronUp size={13} /></button>
                         <button onClick={() => moveExercise(day.id, ex.id, 1)} disabled={ei === day.exercises.length - 1} className={ei === day.exercises.length - 1 ? "text-zinc-800" : "text-zinc-600 hover:text-zinc-300"}><ChevronDown size={13} /></button>
                       </div>
-                      <div>
-                        <div className="font-medium" style={{ fontSize: 14 }}>{ex.name}</div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="font-medium break-words" style={{ fontSize: 14 }}>{ex.name}</div>
                         <div className="flex items-center flex-wrap gap-1 mt-0.5">
                           {ex.equipment && <span className="rounded px-1 font-medium" style={{ fontSize: 10, backgroundColor: equipColor(ex.equipment) + "22", color: equipColor(ex.equipment) }}>{ex.equipment}</span>}
                           <span className="text-zinc-500 font-mono" style={tiny}>{ex.muscle} · {ex.sets}{changeLabel(ex)}×{ex.repLow}–{ex.repHigh} · +{ex.inc}{unit}</span>
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button onClick={() => setEditing(ex.id)} className="text-zinc-500 hover:text-zinc-200"><Pencil size={14} /></button>
                       <button onClick={() => removeExercise(day.id, ex.id)} className="text-zinc-600 hover:text-rose-400"><Trash2 size={14} /></button>
                     </div>
@@ -1758,15 +1889,35 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
       <button onClick={resetAll} className="text-zinc-600 hover:text-rose-400" style={{ fontSize: 12 }}>Reset everything</button>
 
       {splitOpen && <SplitPicker onApply={applySplit} onClose={() => setSplitOpen(false)} />}
-      {picker && <ExercisePicker onAdd={addFromLib} onCustom={addCustom} onClose={() => setPicker(null)} />}
+      {picker && <ExercisePicker day={program.days.find((d) => d.id === picker)} unit={unit} customs={customs} persistCustoms={persistCustoms} onAdd={addExercise} onClose={() => setPicker(null)} />}
     </div>
   );
 }
 
-function NumField({ label, value, onChange }) {
+/* Number box that can be emptied and retyped. Saves as you type, but only valid values: while the text is
+   empty or invalid, the value from before this edit is kept, and the box shows it again when you leave. */
+function NumInput({ label, value, onChange, min, max, step = 1, onInvalid, ...rest }) {
+  const [edit, setEdit] = useState(null); // { text, start, saved }
+  const open = edit && edit.saved === value ? edit : null; // dropped if something else changed the value
+  const change = (e) => {
+    const text = e.target.value, n = Number(text);
+    const valid = text !== "" && n >= min && n <= max && Math.abs(n / step - Math.round(n / step)) < 1e-6;
+    const start = open ? open.start : value;
+    const saved = valid ? n : start;
+    setEdit({ text, start, saved });
+    onInvalid?.(text !== "" && !valid);
+    if (saved !== value) onChange(saved);
+  };
+  return <input type="number" step="any" inputMode={step === 1 ? "numeric" : "decimal"} aria-label={label} placeholder="—" value={open ? open.text : String(value ?? "")}
+    onChange={change} onBlur={() => { setEdit(null); onInvalid?.(false); }} {...rest} />;
+}
+function NumField({ label, ...props }) {
+  const [invalid, setInvalid] = useState(false);
+  const { min, max, step = 1 } = props;
   return (
     <label className="text-zinc-500" style={tiny}>{label}
-      <input type="number" inputMode="numeric" value={value} onChange={(e) => onChange(Number(e.target.value) || 0)} className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
+      <NumInput label={label} {...props} onInvalid={setInvalid} className="mt-1 w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 font-mono text-zinc-100 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }} />
+      {invalid && <span className="text-amber-400">Use {min} to {max}{step !== 1 ? `, in steps of ${step}` : ""}</span>}
     </label>
   );
 }

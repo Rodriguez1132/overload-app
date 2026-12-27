@@ -12,7 +12,7 @@ All UI and logic live in `src/App.jsx` (default export `App`).
 - Persistence goes through `window.storage` (async get/set/delete/list). In production that
   comes from `src/storage-shim.js` (localStorage). Do NOT call localStorage directly in App.jsx.
 - Keys used: `wt_program`, `wt_logs`, `wt_settings`, `wt_session_feedback`, `wt_drafts`,
-  `wt_feedback` (old ratings, read-only).
+  `wt_custom_exercises`, `wt_feedback` (old ratings, read-only).
 
 ## Data model
 - **program**: `{ name, meso, days: [ { id, name, weekday, exercises: [ { id, name, muscle,
@@ -41,6 +41,11 @@ All UI and logic live in `src/App.jsx` (default export `App`).
 - **drafts** (`wt_drafts`): `{ [exerciseId]: { [week]: { rows:[{weight,repStr}], rir } } }`, raw input
   strings typed but not yet logged. Written by `ExerciseCard` on every edit, restored by `load()`,
   cleared by Log/Update or when input is back to its start state (`isUnchanged`). Never read by `suggest`, Progress or Volume. Skipping keeps the draft.
+- **custom exercises** (`wt_custom_exercises`): `[{ id, name, muscle, style, equipment, sets, repLow, repHigh,
+  inc }]`, the user's own list in `ExercisePicker`. Not linked to the routine: adding one copies it with a new
+  id, and editing or deleting one never touches `program` or logs. If the key is missing on load it is filled
+  once from the routine (`withRoutineCustoms`); `[]` means the user emptied it, so it isn't refilled.
+  Compare names with `sameLift` (ignores case, spaces, hyphens, and knows `LIB_ALIASES`).
 - **session feedback** (`wt_session_feedback`): `{ ["<week>:<dayId>"]: { week, dayId, day, weekday, ts,
   muscles: { [muscle]: { soreness?, pump?, joints?, workload? } } } }`, one record per training day.
   `day` / `weekday` / `ts` are set when first rated and never updated, so ratings stay readable after a
@@ -128,8 +133,14 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   name (`LIB_ALIASES` covers sample-routine names). Logged exercises not in the new split go to
   `program.retired` (`[{ ...exercise, day, past:true }]`, optional); `allExercises()` includes them
   so Progress and Volume still show them, and a later split can pick them back up.
-- `ExercisePicker`: filter chips by equipment category, equipment + style badges per exercise,
-  inline custom-exercise form with name/muscle/equipment selection.
+- `ExercisePicker`: library plus custom exercises, filter chips, "Added" on exercises already in that day.
+  Tapping one closes it, then RoutineView scrolls to the new exercise and highlights it (`added`).
+  `CustomForm` creates or edits a custom exercise and offers the existing one if the name is taken.
+  Equipment has no default and must be picked before saving.
+- `ScratchForm` (in `SplitPicker`): 1 to 7 named, empty days, applied through `buildSplit`.
+- `NumInput` / `NumField`: every number box in Routine. Saves only valid values as you type; while the text is
+  empty or invalid it keeps the value from before the edit. Weight step is limited to multiples of 0.25,
+  because other decimals (e.g. 2.2) give rounding noise in `suggest`.
 - UI: `SplitPicker` (choose a template) and `ExercisePicker` (search/add from library) render
   inside `Modal`. RoutineView also supports day reorder (`moveDay`) and weekday assignment.
 
@@ -168,7 +179,8 @@ Per muscle, suggests adding or dropping one set and waits for Accept / Dismiss. 
 
 ## Backup (Routine → Export / Import)
 - File: `{ app: "overload", version: 2, exportedAt, program, logs, settings, sessionFeedback, oldFeedback,
-  drafts }`. Version 1 is the older export with only `{ program, logs }`; it still imports, clears ratings
+  drafts, customExercises }`. `customExercises` is missing in older files: the device's list is kept and
+  customs from the imported routine are added. Version 1 is the older export with only `{ program, logs }`; it still imports, clears ratings
   and drafts, and keeps the device's unit and bodyweight.
 - `parseBackup(text)` checks everything and throws a user-facing message; it never changes data.
   `importData` downloads the current data, writes every key, reads them back, and restores all if one failed.
