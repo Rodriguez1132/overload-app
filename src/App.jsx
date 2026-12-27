@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dumbbell, TrendingUp, BarChart3, Settings, ChevronLeft, ChevronRight,
   Plus, Trash2, Check, Pencil, Download, X, ArrowUp, Flame, Save, Moon,
@@ -349,6 +349,7 @@ export default function App() {
   const [tab, setTab] = useState("train");
   const [dayId, setDayId] = useState(null);
   const [feedback, setFeedback] = useState({});
+  const draftsRef = useRef({}); // a ref: cards read drafts only when they load, so typing needn't re-render App
 
   useEffect(() => {
     (async () => {
@@ -356,6 +357,7 @@ export default function App() {
       const l = await loadKey("wt_logs", {});
       const s = await loadKey("wt_settings", { week: 1, unit: "lb" });
       const fb = await loadKey("wt_feedback", {});
+      draftsRef.current = await loadKey("wt_drafts", {});
       await saveKey("wt_program", p);
       setProgram(p); setLogs(l); setWeek(s.week || 1); setUnit(s.unit || "lb"); setBodyweight(s.bodyweight ?? null); setFeedback(fb);
       const today = p.days.find((d) => d.weekday === todayLabel());
@@ -370,6 +372,16 @@ export default function App() {
   const changeWeek = (d) => { const w = Math.max(1, week + d); setWeek(w); persistSettings(w, unit, bodyweight); };
   const persistBodyweight = (bw) => { setBodyweight(bw); persistSettings(week, unit, bw); };
   const persistFeedback = (n) => { setFeedback(n); saveKey("wt_feedback", n); };
+  const persistDrafts = (n) => { draftsRef.current = n; saveKey("wt_drafts", n); };
+  const drafts = {
+    get: (exId, w) => draftsRef.current[exId]?.[w],
+    set: (exId, w, draft) => persistDrafts({ ...draftsRef.current, [exId]: { ...draftsRef.current[exId], [w]: draft } }),
+    clear: (exId, w) => {
+      const { [w]: _gone, ...rest } = draftsRef.current[exId] || {};
+      persistDrafts({ ...draftsRef.current, [exId]: rest });
+    },
+    clearAll: () => persistDrafts({}),
+  };
 
   if (loading || !program)
     return <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-500 font-mono" style={{ fontSize: 14 }}>Loading your log…</div>;
@@ -411,17 +423,17 @@ export default function App() {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-5" style={{ paddingBottom: 96 }}>
-        {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} feedback={feedback} persistFeedback={persistFeedback} />}
+        {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} feedback={feedback} persistFeedback={persistFeedback} drafts={drafts} />}
         {tab === "progress" && <ProgressView program={program} logs={logs} unit={unit} bodyweight={bodyweight} />}
         {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} feedback={feedback} />}
-        {tab === "routine" && <RoutineView program={program} logs={logs} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} />}
+        {tab === "routine" && <RoutineView program={program} logs={logs} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} />}
       </main>
     </div>
   );
 }
 
 /* ============================== TRAIN ============================== */
-function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLogs, bodyweight, feedback, persistFeedback }) {
+function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLogs, bodyweight, feedback, persistFeedback, drafts }) {
   const today = todayLabel();
   const day = program.days.find((d) => d.id === dayId) || program.days[0];
   if (!day) return <Empty label="No workout days yet. Add one in the Routine tab." />;
@@ -510,7 +522,7 @@ function TrainView({ program, logs, week, unit, meso, dayId, setDayId, persistLo
       {musclesWithHistory.length > 0 && <RecoveryCheck key={day.id} muscles={musclesWithHistory} weekFeedback={weekFb} onSave={saveSoreness} />}
 
       <div className="space-y-3">
-        {day.exercises.map((ex) => <ExerciseCard key={ex.id} exercise={ex} logs={logs} week={week} unit={unit} program={program} persistLogs={persistLogs} bodyweight={bodyweight} />)}
+        {day.exercises.map((ex) => <ExerciseCard key={ex.id} exercise={ex} logs={logs} week={week} unit={unit} program={program} persistLogs={persistLogs} bodyweight={bodyweight} drafts={drafts} />)}
         {day.exercises.length === 0 && <Empty label="No exercises on this day yet. Add some in Routine." />}
       </div>
 
@@ -575,7 +587,7 @@ function RepInput({ value, goal, onChange }) {
   );
 }
 
-function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodyweight }) {
+function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodyweight, drafts }) {
   const meso = useMemo(() => mesoInfo(program, week), [program, week]);
   const isBW = exercise.equipment === "Bodyweight";
   const bwSet = bodyweight != null;
@@ -610,14 +622,35 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
     }
     return next;
   };
-  const [rows, setRows] = useState(() => cascadeAll(build()));
-  const [rir, setRir] = useState(existing?.rir != null ? String(existing.rir) : "");
-  const [dirty, setDirty] = useState(false);
+  const startState = () => ({ rows: cascadeAll(build()), rir: existing?.rir != null ? String(existing.rir) : "", dirty: false });
+  // An unsaved draft for this exercise + week wins over the logged/suggested rows.
+  const load = () => {
+    const draft = drafts.get(exercise.id, week);
+    return draft ? { rows: draft.rows, rir: draft.rir, dirty: true } : startState();
+  };
+  // Nothing left to save: input matches the start state. If nothing is logged, a blanked-out weight counts too.
+  const isUnchanged = () => {
+    const start = startState();
+    return rir === start.rir && rows.length === start.rows.length && rows.every((r, i) =>
+      r.repStr === start.rows[i].repStr && (r.weight === start.rows[i].weight || (r.weight === "" && !existing?.sets?.length)));
+  };
+  const [initial] = useState(load);
+  const [rows, setRows] = useState(initial.rows);
+  const [rir, setRir] = useState(initial.rir);
+  const [dirty, setDirty] = useState(initial.dirty);
+  const reload = () => { const l = load(); setRows(l.rows); setRir(l.rir); setDirty(l.dirty); };
   const logged = !!(existing?.sets?.some((s) => s.reps > 0));
   const skipped = existing?.skipped === true;
   const carried = sug.lastWeek != null && sug.lastWeek < week - 1;
 
-  useEffect(() => { setRows(cascadeAll(build())); setRir(existing?.rir != null ? String(existing.rir) : ""); setDirty(false); /* eslint-disable-next-line */ }, [week, exercise.id]);
+  useEffect(() => { reload(); /* eslint-disable-next-line */ }, [week, exercise.id]);
+  // week/exercise.id are left out on purpose: on a switch, rows still belong to the previous one until reload() runs.
+  useEffect(() => {
+    if (!dirty) return;
+    if (isUnchanged()) { drafts.clear(exercise.id, week); setDirty(false); }
+    else drafts.set(exercise.id, week, { rows, rir });
+    /* eslint-disable-next-line */
+  }, [rows, rir, dirty]);
 
   const update = (i, f, v) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, [f]: v } : r));
@@ -630,13 +663,12 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
   const skipExercise = () => {
     const next = { ...logs };
     next[exercise.id] = { ...(next[exercise.id] || {}), [week]: { skipped: true, ts: Date.now() } };
-    persistLogs(next); setDirty(false);
+    persistLogs(next);
   };
   const logInstead = () => {
     const next = { ...logs };
     if (next[exercise.id]?.[week]) { const c = { ...next[exercise.id] }; delete c[week]; next[exercise.id] = c; persistLogs(next); }
-    setRows(cascadeAll(Array.from({ length: sug.setCount }, (_, idx) => ({ weight: idx === 0 ? (isBW ? String(sug.weight) : (sug.weight ? String(sug.weight) : "")) : "", repStr: "" }))));
-    setDirty(false);
+    reload();
   };
 
   const save = () => {
@@ -646,7 +678,7 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
     }).filter((r) => r.reps > 0 || r.weight > 0);
     const next = { ...logs };
     next[exercise.id] = { ...(next[exercise.id] || {}), [week]: { sets: clean, rir: rir === "" ? null : Number(rir), deload: meso.isDeload, ts: Date.now() } };
-    persistLogs(next); setDirty(false);
+    persistLogs(next); drafts.clear(exercise.id, week); setDirty(false);
   };
 
   const bestNow = rows.reduce((m, r) => Math.max(m, epley1RM(totalOf(Number(r.weight)), parseRep(r.repStr).clean)), 0);
@@ -1130,7 +1162,7 @@ function SplitPicker({ onApply, onClose }) {
   );
 }
 
-function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight }) {
+function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts }) {
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // dayId for exercise picker
   const [splitOpen, setSplitOpen] = useState(false);
@@ -1176,7 +1208,7 @@ function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs
     const url = URL.createObjectURL(blob); const a = document.createElement("a");
     a.href = url; a.download = "overload-data.json"; a.click(); URL.revokeObjectURL(url);
   };
-  const resetAll = () => { if (window.confirm("Erase all logs and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); } };
+  const resetAll = () => { if (window.confirm("Erase all logs and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); } };
 
   const m = program.meso;
   return (

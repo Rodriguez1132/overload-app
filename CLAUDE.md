@@ -11,7 +11,7 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   custom grid templates the code uses **inline `style={{...}}`** on purpose — keep that pattern.
 - Persistence goes through `window.storage` (async get/set/delete/list). In production that
   comes from `src/storage-shim.js` (localStorage). Do NOT call localStorage directly in App.jsx.
-- Keys used: `wt_program`, `wt_logs`, `wt_settings`, `wt_feedback`.
+- Keys used: `wt_program`, `wt_logs`, `wt_settings`, `wt_feedback`, `wt_drafts`.
 
 ## Data model
 - **program**: `{ name, meso, days: [ { id, name, weekday, exercises: [ { id, name, muscle,
@@ -30,6 +30,9 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   - Reps are stored as total `reps` plus `assist` (assisted/forced reps). Clean reps = reps - assist.
 - **settings**: `{ week, unit, bodyweight }` — `bodyweight` is a number (lbs or kg matching `unit`)
   or `null`. Backwards-compatible: loads as `null` if absent.
+- **drafts** (`wt_drafts`): `{ [exerciseId]: { [week]: { rows:[{weight,repStr}], rir } } }`, raw input
+  strings typed but not yet logged. Written by `ExerciseCard` on every edit, restored by `load()`,
+  cleared by Log/Update or when input is back to its start state (`isUnchanged`). Never read by `suggest`, Progress or Volume. Skipping keeps the draft.
 - **feedback** (`wt_feedback`): `{ [week]: { [muscle]: { soreness?, pump?, joints?, workload? } } }`.
   All values are integers; absent key = unanswered (never store `undefined`).
   - `soreness`: 0=not sore, 1=healed early, 2=just right, 3=still sore.
@@ -110,6 +113,11 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
 - **Fatigue drop can mislead with drop sets.** `fatigueDropPerSet` uses `cleanOf` across all of
   last week's sets in order; if sets were at different weights the drop figure is skewed.
   `ExerciseCard.fatigueDropPerSet`.
+- **Re-adding a past lift by hand doesn't reconnect its history.** `addFromLib` / `addCustom` in
+  RoutineView always create a new id; only `buildSplit` reuses ids from `program.retired`.
+- **Header rep target and rep box targets can disagree.** The header shows `suggest().reps` (e.g.
+  105 × 3 after a weight increase) while the boxes use `goalForSet`, which predicts reps from e1RM
+  (e.g. ≈ 6).
 
 ## Stage 2 — Autoregulation (pending)
 Read `wt_feedback` at the start of each new week and adjust the suggested set count per
