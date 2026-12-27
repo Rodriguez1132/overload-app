@@ -186,6 +186,12 @@ function normalizeProgram(p) {
   return p;
 }
 
+/* every exercise with history to show: current days plus those retired by a split change */
+const allExercises = (program) => [
+  ...program.days.flatMap((d) => d.exercises.map((e) => ({ ...e, day: d.name }))),
+  ...(program.retired || []),
+];
+
 /* ============================== meso math ============================== */
 function mesoInfo(program, week) {
   const m = program.meso || { length: 5, deload: true, startRIR: 3 };
@@ -767,7 +773,7 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
 
 /* ============================== PROGRESS ============================== */
 function ProgressView({ program, logs, unit, bodyweight }) {
-  const allEx = program.days.flatMap((d) => d.exercises.map((e) => ({ ...e, day: d.name })));
+  const allEx = allExercises(program);
   const withData = allEx.filter((e) => logs[e.id] && Object.keys(logs[e.id]).some((w) => (logs[e.id][w].sets || []).some((s) => s.reps > 0)));
   const [exId, setExId] = useState(withData[0]?.id || null);
   useEffect(() => { if (!exId && withData[0]) setExId(withData[0].id); }, [withData, exId]);
@@ -792,7 +798,7 @@ function ProgressView({ program, logs, unit, bodyweight }) {
     <div>
       <Eyebrow>Exercise</Eyebrow>
       <select value={exId || ""} onChange={(e) => setExId(e.target.value)} className="mt-2 mb-5 w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 focus:border-indigo-500 focus:outline-none" style={{ fontSize: 14 }}>
-        {withData.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.day}</option>)}
+        {withData.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.day}{e.past ? " (past routine)" : ""}</option>)}
       </select>
 
       <div className="rounded-xl border border-zinc-800 p-4 mb-4" style={{ backgroundColor: "rgba(24,24,27,0.6)" }}>
@@ -921,10 +927,10 @@ function FbPill({ label, color }) {
 /* ============================== VOLUME ============================== */
 function VolumeView({ program, logs, week, meso, feedback }) {
   const counts = {};
-  program.days.forEach((d) => d.exercises.forEach((ex) => {
+  allExercises(program).forEach((ex) => {
     const sets = logs[ex.id]?.[week]?.sets?.filter((s) => s.reps > 0) || [];
     if (sets.length) counts[ex.muscle] = (counts[ex.muscle] || 0) + sets.length;
-  }));
+  });
   const data = Object.entries(counts).map(([muscle, sets]) => ({ muscle, sets })).sort((a, b) => b.sets - a.sets);
   const total = data.reduce((a, d) => a + d.sets, 0);
 
@@ -987,11 +993,23 @@ const exFromLib = (entry) => {
   const st = STYLES[e.style] || STYLES.moderate;
   return { id: uid(), name: e.name, muscle: e.muscle, style: e.style, equipment: e.equipment || "Barbell", sets: 3, repLow: st.low, repHigh: st.high, inc: st.inc };
 };
-function buildSplit(split, prevMeso) {
+/* sample-routine names that differ from the library's name for the same lift */
+const LIB_ALIASES = { "Bench Press": "Barbell Bench Press", "Incline DB Press": "Incline Dumbbell Press" };
+const lastLoggedWeek = (logsForEx) => Math.max(0, ...Object.keys(logsForEx || {}).map(Number).filter((w) => (logsForEx[w].sets || []).some((s) => s.reps > 0)));
+/* Logs are keyed by exercise id, so a matching lift keeps its old id (each id used once, most
+   recently trained first). Logged exercises the new split lacks go to `retired`. */
+function buildSplit(split, prev, logs) {
+  const pool = allExercises(prev).filter((e) => lastLoggedWeek(logs[e.id]) > 0)
+    .sort((a, b) => lastLoggedWeek(logs[b.id]) - lastLoggedWeek(logs[a.id]));
+  const withHistory = (ex) => {
+    const i = pool.findIndex((e) => (LIB_ALIASES[e.name] || e.name) === ex.name);
+    return i < 0 ? ex : { ...ex, id: pool.splice(i, 1)[0].id };
+  };
   return {
     name: split.name,
-    meso: prevMeso || { length: 5, deload: true, startRIR: 3, addSet: false, maxSets: 6 },
-    days: split.days.map((dd) => ({ id: uid(), name: dd.name, weekday: dd.weekday || null, exercises: dd.ex.map((n) => exFromLib(LIB_BY_NAME[n])).filter(Boolean) })),
+    meso: prev.meso || { length: 5, deload: true, startRIR: 3, addSet: false, maxSets: 6 },
+    days: split.days.map((dd) => ({ id: uid(), name: dd.name, weekday: dd.weekday || null, exercises: dd.ex.map((n) => exFromLib(LIB_BY_NAME[n])).filter(Boolean).map(withHistory) })),
+    retired: pool.map((e) => ({ ...e, past: true })),
   };
 }
 
@@ -1150,7 +1168,7 @@ function RoutineView({ program, logs, unit, setUnit, persistProgram, persistLogs
   };
   const applySplit = (split) => {
     if (window.confirm(`Replace your routine with "${split.name} · ${split.days.length} days"? Your logged history is kept.`)) {
-      persistProgram(buildSplit(split, program.meso)); setSplitOpen(false);
+      persistProgram(buildSplit(split, program, logs)); setSplitOpen(false);
     }
   };
   const exportData = () => {

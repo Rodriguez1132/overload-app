@@ -97,6 +97,10 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   each to a hex color for badges.
 - `SPLITS`: presets built via `d(name, weekday, [exerciseNames])`; names MUST exist in LIB.
   `buildSplit()` turns a preset into program days. `exFromLib` is guarded against missing names.
+  Logs are keyed by exercise id, so `buildSplit` reuses the id of a logged exercise with the same
+  name (`LIB_ALIASES` covers sample-routine names). Logged exercises not in the new split go to
+  `program.retired` (`[{ ...exercise, day, past:true }]`, optional); `allExercises()` includes them
+  so Progress and Volume still show them, and a later split can pick them back up.
 - `ExercisePicker`: filter chips by equipment category, equipment + style badges per exercise,
   inline custom-exercise form with name/muscle/equipment selection.
 - UI: `SplitPicker` (choose a template) and `ExercisePicker` (search/add from library) render
