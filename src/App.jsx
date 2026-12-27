@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dumbbell, TrendingUp, BarChart3, Settings, ChevronLeft, ChevronRight,
   Plus, Trash2, Check, Pencil, Download, X, ArrowUp, Flame, Save, Moon,
-  Hand, AlertTriangle, SkipForward, ChevronUp, ChevronDown, Search, Library
+  Hand, AlertTriangle, SkipForward, ChevronUp, ChevronDown, Search, Library, Upload
 } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -401,11 +401,80 @@ function volumeSuggestion(program, logs, sessions, muscle, week) {
   if (change < 0 && from <= 1) return { ...result, blocked: "min" };
   return { ...result, fromWeek, week, from, to: from + change };
 }
+/* Move unlogged draft rows one step toward a new set count. Only an untouched last row is ever removed:
+   no reps, and a weight that is blank or was filled in (same as the row above or the suggested weight). */
+function fitRows(rows, count, suggestedWeight) {
+  if (rows.length < count) return [...rows, { weight: rows.filter((r) => r.weight !== "").pop()?.weight ?? "", repStr: "" }];
+  const last = rows[rows.length - 1];
+  const untouched = rows.length > 1 && last.repStr === "" && ["", rows[rows.length - 2].weight, String(suggestedWeight)].includes(last.weight);
+  return rows.length > count && untouched ? rows.slice(0, -1) : rows;
+}
 /* Moderate or significant pain in the muscle's latest joint rating up to `week`, else null */
 function jointWarning(program, logs, sessions, muscle, week) {
   const last = sessions.find((s) => s.week <= week && s.ratings.joints != null && sessionLogged(program, logs, s, muscle));
   return last && last.ratings.joints >= 2 ? last : null;
 }
+
+/* ============================== backup ============================== */
+const BACKUP_VERSION = 2; // 1 = older exports: only { program, logs }, no version or date
+const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+const isNum = (x) => typeof x === "number" && Number.isFinite(x);
+const isStr = (x) => typeof x === "string";
+const optional = (x, check) => x == null || check(x);
+const isWeek = (x) => Number.isInteger(Number(x)) && Number(x) >= 1;
+const each = (x, check) => isObj(x) && Object.values(x).every(check);
+const byWeek = (x, check) => each(x, check) && Object.keys(x).every(isWeek);
+const isRatings = (x) => each(x, (r) => each(r, isNum));
+const isExercise = (e) => isObj(e) && isStr(e.id) && isStr(e.name) && isStr(e.muscle) && [e.sets, e.repLow, e.repHigh, e.inc].every(isNum) && optional(e.style, isStr) && optional(e.equipment, isStr);
+const BACKUP_CHECKS = {
+  program: (p) => {
+    if (!isObj(p) || !Array.isArray(p.days)) return false;
+    if (!p.days.every((d) => isObj(d) && isStr(d.id) && isStr(d.name) && optional(d.weekday, (x) => WEEKDAYS.includes(x)) && Array.isArray(d.exercises) && d.exercises.every(isExercise))) return false;
+    const ids = [...p.days.map((d) => d.id), ...p.days.flatMap((d) => d.exercises.map((e) => e.id))];
+    return new Set(ids).size === ids.length &&
+      optional(p.meso, (m) => isObj(m) && isNum(m.length) && optional(m.startRIR, isNum) && optional(m.maxSets, isNum)) &&
+      optional(p.retired, (r) => Array.isArray(r) && r.every(isExercise)) &&
+      optional(p.volumeTargets, (t) => each(t, isStr)) &&
+      optional(p.volumeDecisions, (v) => Array.isArray(v) && v.every((d) => isObj(d) && isStr(d.muscle) && isStr(d.exerciseId) && Math.abs(d.change) === 1 && isStr(d.status) && Array.isArray(d.weeks) && d.weeks.length === 2 && d.weeks.every(isNum) && isNum(d.fromWeek)));
+  },
+  logs: (l) => each(l, (weeks) => byWeek(weeks, (e) => isObj(e) && (e.skipped === true || (Array.isArray(e.sets) && e.sets.every((s) => isObj(s) && isNum(s.weight) && isNum(s.reps) && optional(s.assist, isNum)) && optional(e.rir, isNum))))),
+  settings: (s) => isObj(s) && isNum(s.week) && isWeek(s.week) && ["lb", "kg"].includes(s.unit) && optional(s.bodyweight, isNum),
+  sessionFeedback: (f) => each(f, (s) => isObj(s) && isNum(s.week) && isStr(s.dayId) && isStr(s.day) && optional(s.weekday, isStr) && isNum(s.ts) && isRatings(s.muscles)),
+  oldFeedback: (f) => byWeek(f, isRatings),
+  drafts: (d) => each(d, (weeks) => byWeek(weeks, (x) => isObj(x) && isStr(x.rir) && Array.isArray(x.rows) && x.rows.every((r) => isObj(r) && isStr(r.weight) && isStr(r.repStr)))),
+};
+const BACKUP_NAMES = { program: "routine", logs: "workout log", settings: "settings", sessionFeedback: "ratings", oldFeedback: "older ratings", drafts: "unsaved sets" };
+/* Checks a backup file's text without changing anything. Throws an Error whose message is shown to the user. */
+function parseBackup(text) {
+  let file;
+  try { file = JSON.parse(text); } catch (e) { throw new Error("This file can't be read. It's damaged, or it isn't an Overload backup."); }
+  if (!isObj(file) || !isObj(file.program) || !isObj(file.logs) || optional(file.app, (a) => a === "overload") === false) throw new Error("This isn't an Overload backup.");
+  const version = file.version ?? 1;
+  if (!Number.isInteger(version) || version < 1) throw new Error("This backup is damaged: its version number isn't valid.");
+  if (version > BACKUP_VERSION) throw new Error("This backup was made by a newer version of Overload. Update the app, then try again.");
+  const data = {};
+  for (const key of version === 1 ? ["program", "logs"] : Object.keys(BACKUP_CHECKS)) {
+    if (file[key] === undefined) throw new Error(`This backup is incomplete: the ${BACKUP_NAMES[key]} part is missing.`);
+    if (!BACKUP_CHECKS[key](file[key])) throw new Error(`This backup is damaged: the ${BACKUP_NAMES[key]} part isn't valid.`);
+    data[key] = file[key];
+  }
+  const loggedWeeks = Object.values(data.logs).flatMap((l) => Object.keys(l).filter((w) => hasReps(l[w])).map(Number));
+  const date = new Date(file.exportedAt ?? NaN);
+  return {
+    data, version,
+    date: isNaN(date) ? null : date,
+    weeks: [...new Set(loggedWeeks)].sort((a, b) => a - b),
+    exercises: data.program.days.reduce((a, d) => a + d.exercises.length, 0),
+    loggedExercises: Object.values(data.logs).filter((l) => Object.values(l).some(hasReps)).length,
+  };
+}
+function downloadJSON(name, data) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+const fileStamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
 
 /* ============================== UI atoms ============================== */
 const muscleColor = (m) => ({
@@ -486,9 +555,6 @@ export default function App() {
   const persistBodyweight = (bw) => { setBodyweight(bw); persistSettings(week, unit, bw); };
   const persistSessionFeedback = (n) => { setSessionFeedback(n); saveKey("wt_session_feedback", n); };
   const clearFeedback = () => { persistSessionFeedback({}); setLegacyFeedback({}); saveKey("wt_feedback", {}); };
-  const decideVolume = (s, status) => persistProgram({ ...program, volumeDecisions: [...(program.volumeDecisions || []),
-    { muscle: s.muscle, exerciseId: s.exercise.id, change: s.change, status, weeks: s.weeks, fromWeek: s.fromWeek ?? week, ts: Date.now() }] });
-  const undoVolume = (decision) => persistProgram({ ...program, volumeDecisions: program.volumeDecisions.filter((d) => d !== decision) });
   const persistDrafts = (n) => { draftsRef.current = n; saveKey("wt_drafts", n); };
   const drafts = {
     get: (exId, w) => draftsRef.current[exId]?.[w],
@@ -498,6 +564,48 @@ export default function App() {
       persistDrafts({ ...draftsRef.current, [exId]: rest });
     },
     clearAll: () => persistDrafts({}),
+  };
+  // Saves volume decisions, and moves the exercise's typed-but-unlogged rows along with its set count.
+  const persistDecisions = (exerciseId, volumeDecisions) => {
+    const next = { ...program, volumeDecisions };
+    const exercise = program.days.flatMap((d) => d.exercises).find((e) => e.id === exerciseId);
+    if (exercise) Object.entries(draftsRef.current[exerciseId] || {}).forEach(([w, draft]) => {
+      if (logs[exerciseId]?.[w]?.sets?.length) return; // unsaved edits to logged sets stay as they are
+      const plan = (p) => suggest(exercise, logs[exerciseId], Number(w), p, bodyweight);
+      const after = plan(next);
+      if (after.setCount !== plan(program).setCount) drafts.set(exerciseId, w, { ...draft, rows: fitRows(draft.rows, after.setCount, after.weight) });
+    });
+    persistProgram(next);
+  };
+  const decideVolume = (s, status) => persistDecisions(s.exercise.id, [...(program.volumeDecisions || []),
+    { muscle: s.muscle, exerciseId: s.exercise.id, change: s.change, status, weeks: s.weeks, fromWeek: s.fromWeek ?? week, ts: Date.now() }]);
+  const undoVolume = (decision) => persistDecisions(decision.exerciseId, program.volumeDecisions.filter((d) => d !== decision));
+
+  const backupNow = () => ({
+    app: "overload", version: BACKUP_VERSION, exportedAt: new Date().toISOString(),
+    program, logs, settings: { week, unit, bodyweight }, sessionFeedback, oldFeedback: legacyFeedback, drafts: draftsRef.current,
+  });
+  const exportData = () => downloadJSON(`overload-backup-${fileStamp()}.json`, backupNow());
+  // `data` comes from parseBackup. Downloads the current data first, then replaces it all or not at all.
+  const importData = async ({ data, weeks }) => {
+    const safety = `overload-before-import-${fileStamp()}.json`;
+    downloadJSON(safety, backupNow());
+    const p = normalizeProgram(data.program);
+    // Older exports have no settings: keep this device's unit and bodyweight, and open the last logged week.
+    const s = data.settings || { week: weeks[weeks.length - 1] || 1, unit, bodyweight };
+    const next = { wt_program: p, wt_logs: data.logs, wt_settings: { week: s.week, unit: s.unit, bodyweight: s.bodyweight ?? null }, wt_session_feedback: data.sessionFeedback || {}, wt_feedback: data.oldFeedback || {}, wt_drafts: data.drafts || {} };
+    const before = { wt_program: program, wt_logs: logs, wt_settings: { week, unit, bodyweight }, wt_session_feedback: sessionFeedback, wt_feedback: legacyFeedback, wt_drafts: draftsRef.current };
+    for (const k in next) await saveKey(k, next[k]);
+    // saveKey hides failures (e.g. storage full), so read everything back.
+    for (const k in next) if (JSON.stringify(await loadKey(k, null)) !== JSON.stringify(next[k])) {
+      for (const b in before) await saveKey(b, before[b]);
+      throw new Error("This device couldn't store the backup, probably because its storage is full. Your data was put back as it was.");
+    }
+    draftsRef.current = next.wt_drafts;
+    setProgram(p); setLogs(next.wt_logs); setWeek(s.week); setUnit(s.unit); setBodyweight(s.bodyweight ?? null);
+    setSessionFeedback(next.wt_session_feedback); setLegacyFeedback(next.wt_feedback);
+    setDayId((p.days.find((d) => d.weekday === todayLabel()) || p.days[0])?.id || null);
+    return safety;
   };
 
   if (loading || !program)
@@ -543,7 +651,7 @@ export default function App() {
         {tab === "train" && <TrainView program={program} logs={logs} week={week} unit={unit} meso={meso} dayId={dayId} setDayId={setDayId} persistLogs={persistLogs} bodyweight={bodyweight} sessionFeedback={sessionFeedback} persistSessionFeedback={persistSessionFeedback} drafts={drafts} legacyFeedback={legacyFeedback} decideVolume={decideVolume} />}
         {tab === "progress" && <ProgressView program={program} logs={logs} unit={unit} bodyweight={bodyweight} />}
         {tab === "volume" && <VolumeView program={program} logs={logs} week={week} meso={meso} sessionFeedback={sessionFeedback} legacyFeedback={legacyFeedback} decideVolume={decideVolume} undoVolume={undoVolume} />}
-        {tab === "routine" && <RoutineView program={program} logs={logs} week={week} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} clearFeedback={clearFeedback} />}
+        {tab === "routine" && <RoutineView program={program} logs={logs} week={week} unit={unit} setUnit={(u) => { setUnit(u); persistSettings(week, u, bodyweight); }} persistProgram={persistProgram} persistLogs={persistLogs} bodyweight={bodyweight} persistBodyweight={persistBodyweight} clearDrafts={drafts.clearAll} clearFeedback={clearFeedback} exportData={exportData} importData={importData} />}
       </main>
     </div>
   );
@@ -802,7 +910,8 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
   const skipped = existing?.skipped === true;
   const carried = sug.lastWeek != null && sug.lastWeek < week - 1;
 
-  useEffect(() => { reload(); /* eslint-disable-next-line */ }, [week, exercise.id]);
+  // setCount changes while the card is open when a suggestion is accepted; any draft has been adjusted by then.
+  useEffect(() => { reload(); /* eslint-disable-next-line */ }, [week, exercise.id, sug.setCount]);
   // week/exercise.id are left out on purpose: on a switch, rows still belong to the previous one until reload() runs.
   useEffect(() => {
     if (!dirty) return;
@@ -810,8 +919,6 @@ function ExerciseCard({ exercise, logs, week, unit, program, persistLogs, bodywe
     else drafts.set(exercise.id, week, { rows, rir });
     /* eslint-disable-next-line */
   }, [rows, rir, dirty]);
-  // An accepted suggestion changes the set count while the card is open. Never touch typed or logged rows.
-  useEffect(() => { if (!dirty && !existing) reload(); /* eslint-disable-next-line */ }, [sug.setCount]);
 
   const update = (i, f, v) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, [f]: v } : r));
@@ -1398,7 +1505,62 @@ function VolumeTargets({ program, persistProgram }) {
   );
 }
 
-function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts, clearFeedback }) {
+function ImportBackup({ importData }) {
+  const input = useRef(null);
+  const [step, setStep] = useState(null); // { error } | { backup, busy } | { done }
+  const pickFile = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = ""; // so the same file can be picked again
+    if (!file) return;
+    try { setStep({ backup: parseBackup(await file.text()) }); }
+    catch (err) { setStep({ error: err.message }); }
+  };
+  const replace = async () => {
+    setStep({ ...step, busy: true });
+    try { setStep({ done: await importData(step.backup) }); }
+    catch (err) { setStep({ error: err.message }); }
+  };
+  const close = () => { if (!step?.busy) setStep(null); };
+  const b = step?.backup;
+  const facts = b && [
+    ["Exported", b.date ? b.date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Date not recorded (older export)"],
+    ["Weeks logged", b.weeks.length ? `${b.weeks.length} (${b.weeks.length > 1 ? `weeks ${b.weeks[0]} to ${b.weeks[b.weeks.length - 1]}` : `week ${b.weeks[0]}`})` : "None"],
+    ["Exercises", `${b.exercises} in the routine, ${b.loggedExercises} with logged sets`],
+    ["Also includes", b.version > 1 ? "Settings, ratings, unsaved sets" : "Nothing else"],
+  ];
+  return (
+    <>
+      <button onClick={() => input.current.click()} className="flex items-center gap-1 text-zinc-400 hover:text-zinc-100" style={{ fontSize: 14 }}><Upload size={15} /> Import</button>
+      <input ref={input} type="file" accept=".json,application/json" onChange={pickFile} className="hidden" />
+      {step && (
+        <Modal title="Import backup" subtitle={step.error ? "Nothing was changed" : step.done ? "Import complete" : "Check what's in this file first"} onClose={close}>
+          {step.error && <p className="text-rose-400" style={{ fontSize: 14 }}>{step.error}</p>}
+          {step.done && <p className="text-zinc-300" style={{ fontSize: 14 }}>Your previous data was downloaded as {step.done}.</p>}
+          {b && (
+            <>
+              <div className="space-y-2">
+                {facts.map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-3" style={{ fontSize: 13 }}><span className="text-zinc-500 shrink-0">{label}</span><span className="text-zinc-200 text-right">{value}</span></div>
+                ))}
+              </div>
+              <p className="text-amber-400 mt-4" style={{ fontSize: 13 }}>
+                This replaces everything on this device: routine, logs, ratings and unsaved sets.
+                {b.version > 1 ? " Settings are replaced too." : " This older file has no ratings or unsaved sets, so those will be cleared. Your unit and bodyweight stay."}
+              </p>
+              <p className="text-zinc-500 mt-2" style={{ fontSize: 12 }}>A backup of your current data downloads first.</p>
+            </>
+          )}
+          <div className="flex gap-2 mt-4">
+            <button onClick={close} disabled={step.busy} className="flex-1 rounded-lg border border-zinc-700 py-2 text-zinc-300 hover:bg-zinc-800" style={{ fontSize: 14 }}>{b ? "Cancel" : "Close"}</button>
+            {b && <button onClick={replace} disabled={step.busy} className="flex-1 rounded-lg bg-indigo-500 hover:bg-indigo-400 py-2 text-white font-medium" style={{ fontSize: 14 }}>{step.busy ? "Importing…" : "Replace my data"}</button>}
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persistLogs, bodyweight, persistBodyweight, clearDrafts, clearFeedback, exportData, importData }) {
   const [editing, setEditing] = useState(null);
   const [picker, setPicker] = useState(null); // dayId for exercise picker
   const [splitOpen, setSplitOpen] = useState(false);
@@ -1439,11 +1601,6 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
       persistProgram(buildSplit(split, program, logs)); setSplitOpen(false);
     }
   };
-  const exportData = () => {
-    const blob = new Blob([JSON.stringify({ program, logs }, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob); const a = document.createElement("a");
-    a.href = url; a.download = "overload-data.json"; a.click(); URL.revokeObjectURL(url);
-  };
   const resetAll = () => { if (window.confirm("Erase all logs and ratings and reset to the sample routine? This can't be undone.")) { persistProgram(seedProgram()); persistLogs({}); clearDrafts(); clearFeedback(); } };
 
   const m = program.meso;
@@ -1483,7 +1640,10 @@ function RoutineView({ program, logs, week, unit, setUnit, persistProgram, persi
             <span className="text-zinc-500" style={tiny}>{unit}</span>
           </div>
         </div>
-        <button onClick={exportData} className="flex items-center gap-1 text-zinc-400 hover:text-zinc-100" style={{ fontSize: 14 }}><Download size={15} /> Export</button>
+        <div className="flex items-center gap-4">
+          <button onClick={exportData} className="flex items-center gap-1 text-zinc-400 hover:text-zinc-100" style={{ fontSize: 14 }}><Download size={15} /> Export</button>
+          <ImportBackup importData={importData} />
+        </div>
       </div>
 
       <VolumeTargets program={program} persistProgram={persistProgram} />

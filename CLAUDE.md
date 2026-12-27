@@ -157,17 +157,26 @@ Per muscle, suggests adding or dropping one set and waits for Accept / Dismiss. 
 - **Accepting** appends to `program.volumeDecisions`; `exercise.sets` is never changed. `setsFor()` adds
   the block's accepted changes from `fromWeek` (next week if the target is already logged or skipped).
   A new mesocycle starts from the Routine numbers. Limits: 1 set and `meso.maxSets`. Deload counts
-  still use half the Routine number.
+  still use half the Routine number. Accept and Undo also move unlogged draft rows one step toward the
+  new count (`persistDecisions` / `fitRows`); a row with typed reps or its own weight is never removed.
 - **Auto-add on**: accepted changes are ignored and only a drop note without Accept is shown.
 - **UI**: `VolumeSuggestion` on the target's ExerciseCard and in Volume, with Undo in Volume.
   `JointWarning` shows on the muscle's cards until a newer session rates joints none or mild.
+
+## Backup (Routine → Export / Import)
+- File: `{ app: "overload", version: 2, exportedAt, program, logs, settings, sessionFeedback, oldFeedback,
+  drafts }`. Version 1 is the older export with only `{ program, logs }`; it still imports, clears ratings
+  and drafts, and keeps the device's unit and bodyweight.
+- `parseBackup(text)` checks everything and throws a user-facing message; it never changes data.
+  `importData` downloads the current data, writes every key, reads them back, and restores all if one failed.
+- **When you add a storage key or change a format**, update `backupNow`, `BACKUP_CHECKS` and `importData`,
+  and raise `BACKUP_VERSION` if older app versions couldn't read the file.
 
 ## Good next tasks / ideas
 - Cross-device sync (replace storage-shim with a backend; keep the same window.storage API).
 - PWA manifest + service worker for true offline/home-screen install.
 - Per-set RIR (currently one RIR per exercise per session).
 - Rest timer; 1RM test mode.
-- Import the JSON produced by the in-app Export button.
 
 ## iOS / App Store
 - This is a PWA (manifest + `public/sw.js` + apple-touch-icon/meta in index.html). Add to Home Screen on iOS gives a full-screen app, free.
