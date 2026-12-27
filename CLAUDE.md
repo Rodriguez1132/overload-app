@@ -20,11 +20,13 @@ All UI and logic live in `src/App.jsx` (default export `App`).
   - `equipment`: one of `"Barbell" | "Dumbbell" | "Machine" | "Cable" | "Bodyweight" | "Other"`.
     Backfilled on load by `normalizeProgram` from `LIB_BY_NAME` lookup then "Other" if missing.
     Spread-first pattern: `{ ...e, style, equipment }` — never let undefined in existing data win.
-  - `volumeTargets` (optional): `{ [muscle]: exerciseId }`, set in Routine → Volume targets. **Setting
-    only: nothing reads it for set counts or suggestions yet.** Always read it through
+  - `volumeTargets` (optional): `{ [muscle]: exerciseId }`, set in Routine → Volume targets.
+    Always read it through
     `volumeTargetFor(program, muscle)`, which returns an exercise id: the choice if that exercise is
     still in `days` with that muscle, else the muscle's last exercise of the week (Mon to Sun, then
     unscheduled days), or `null`. `buildSplit` carries a choice over by id, then name, else drops it.
+  - `volumeDecisions` (optional): `[{ muscle, exerciseId, change: 1|-1, status: "accepted"|"dismissed",
+    weeks: [w1, w2], fromWeek, ts }]`. See Stage 2. Dropped by `buildSplit` and Reset.
 - **meso**: `{ length, deload, startRIR, addSet, maxSets }`
 - **logs**: `{ [exerciseId]: { [weekNumber]: { sets:[{weight,reps,assist}], rir, deload, ts }
   | { skipped:true, viaDay?, ts } } }`
@@ -60,7 +62,7 @@ All UI and logic live in `src/App.jsx` (default export `App`).
     Update keeps it. Dismissible via ×; resets
     on day switch via `key={day.id}`. Skippable; never blocks logging.
   - `FinishModal` (via "Finish session" button): pump / joint feel / workload per muscle,
-    at session end. Button appears once any set on the day is logged. Muscles ordered by
+    at session end. Button appears once any set on the day is logged; only muscles logged that day are asked about. Muscles ordered by
     last-exercise position in the day. Saves immediately on tap. Optional; skippable.
   - Volume tab "Session feedback" card: colored pills per muscle, one line per day when
     a muscle was rated on more than one day that week. Joints=0 (no pain) is suppressed.
@@ -138,28 +140,29 @@ Helpers: `epley1RM`, `predictReps` (load↔rep autocorrect), `workingWeeksDesc`,
   105 × 3 after a weight increase) while the boxes use `goalForSet`, which predicts reps from e1RM
   (e.g. ≈ 6).
 
-## Stage 2 — Autoregulation (pending)
-Read ratings (`muscleSessions`) at the start of each new week and adjust the suggested set count per
-muscle in `suggest()` before the week's sessions begin.
-
-**Signal → action mapping (draft):**
-- `soreness=3` (still sore): reduce sets for that muscle by 1 next session.
-- `workload=0` (too light) or `pump=0` (low) sustained two weeks: add 1 set.
-- `workload=3` (overdone) or `joints≥2` (moderate+ pain): reduce sets; surface joint
-  pain visibly on the relevant ExerciseCard, not just in Volume.
-- `soreness=1` (healed early) + `workload=0`: strong combined signal to add load or sets.
-
-**Open design questions before implementing:**
-1. ~~When a muscle earns an extra set, which exercise gets it?~~ **Decided:** the one from
-   `volumeTargetFor(program, muscle)` (user's choice in Routine, default last of the week).
-2. All four signals need null-handling: any session, muscle or field may be
-   absent, and `legacy` sessions can mix answers from two days. Must degrade gracefully to the
-   static set-count baseline when feedback is missing.
-3. One week vs two consecutive weeks before acting: single-week response is noisier
-   (one bad session) but faster; two-week confirmation is more reliable.
+## Stage 2 — Volume suggestions
+Per muscle, suggests adding or dropping one set and waits for Accept / Dismiss. `volumeSuggestion()`.
+- **Judging a week** (`judgeRatings`, all of the muscle's rated sessions, first match wins):
+  1. drop: any still sore, workload overdone, or significant joint pain.
+  2. hold: any moderate joint pain, incredible pump, or very hard workload.
+  3. add: at least two *different* signals of not sore, low pump, workload too light.
+  4. otherwise hold. Missing ratings never count.
+- Pump, joints and workload are ignored if the muscle had no logged sets in that session
+  (`sessionLogged`). Soreness still counts. A week with old day-less ratings, or ratings from a day no
+  longer in the routine, is a hold.
+- **When**: the last two trained non-deload weeks must agree and be in the current mesocycle. Never
+  in a deload week, only in the newest week, and only once last week is finished for that muscle (all
+  its days logged or skipped, or something logged in the new week). A decided pair of weeks can't
+  trigger again, but one week can be in two pairs. An add is hidden if this week already rates as drop.
+- **Accepting** appends to `program.volumeDecisions`; `exercise.sets` is never changed. `setsFor()` adds
+  the block's accepted changes from `fromWeek` (next week if the target is already logged or skipped).
+  A new mesocycle starts from the Routine numbers. Limits: 1 set and `meso.maxSets`. Deload counts
+  still use half the Routine number.
+- **Auto-add on**: accepted changes are ignored and only a drop note without Accept is shown.
+- **UI**: `VolumeSuggestion` on the target's ExerciseCard and in Volume, with Undo in Volume.
+  `JointWarning` shows on the muscle's cards until a newer session rates joints none or mild.
 
 ## Good next tasks / ideas
-- **Stage 2 autoregulation** — see section above. This is the explicit next task.
 - Cross-device sync (replace storage-shim with a backend; keep the same window.storage API).
 - PWA manifest + service worker for true offline/home-screen install.
 - Per-set RIR (currently one RIR per exercise per session).
